@@ -42,19 +42,6 @@ Samsung discontinued *DeX for PC*, leaving macOS users without an official deskt
 
 **GalaxDeck** solves this with a native **Swift 6 / SwiftUI** macOS menu bar application paired with a **Kotlin Multiplatform (Jetpack Compose)** Android companion app. It works over **USB**, **mobile hotspot**, **home or office Wi-Fi**, or **Tailscale** — with core continuity features operating even when USB and ADB are disconnected.
 
----
-
-## Key Capabilities
-
-| Capability | Description | Works Without USB / ADB |
-|---|---|---|
-| **Samsung DeX on macOS** | Streams One UI 8+ / Android DeX in a dynamically resizable `H.265` 60 FPS window (`scrcpy 5.1` `--flex-display`) with a floating control sidebar | Requires Wireless ADB (`5555`) or USB |
-| **Two-Way File Sharing** | Drag and drop files or folders onto the Mac menu bar, or share directly from **Samsung My Files** and Gallery to `~/Downloads` | **Yes** (Companion Wi-Fi) |
-| **Mac Audio to Phone** | Captures macOS system audio via `ScreenCaptureKit` and streams 48 kHz 16-bit PCM to Android `AudioTrack` with clock-drift compensation | **Yes** (Companion Wi-Fi) |
-| **Phone Audio and Microphone** | Routes phone/DeX audio to Mac speakers, Phone, or Both, or uses your phone as a Mac microphone / voice memo recorder | Wireless ADB / USB (with Wi-Fi fallback) |
-| **Notifications and 2FA Autofill** | Mirrors Android notifications to macOS banners, supports inline replies, and copies incoming 2FA verification codes to the Mac clipboard | **Yes** (Companion Wi-Fi) |
-| **Remote Trackpad and Macros** | Multi-touch Mac trackpad control, keyboard shortcuts (`Cmd+C`, `Cmd+V`, Spotlight), and custom action macros from your phone | **Yes** (Companion Wi-Fi) |
-| **Finder WebDAV and Local MCP** | One-click macOS **Finder** WebDAV mount scoped to `/sdcard`, plus a Bearer-authenticated local HTTP/MCP bridge for automation | Wireless ADB / USB (WebDAV) & Wi-Fi (MCP) |
 
 ---
 
@@ -74,24 +61,14 @@ GalaxDeck applies targeted optimizations for One UI 8+ virtual displays so wirel
 
 ---
 
-## Cable-Free Continuity (No ADB Required)
-
-Even when no USB cable is attached and ADB is disabled:
-
-- **Bonjour (`_galaxdeck._tcp`) and QR Pairing**: Scan the pairing QR code from the macOS Settings window once; subsequent connections discover your Mac automatically on the local network.
-- **Two-Way File Drop (`:47893`)**: Send files or folders (zipped automatically) from macOS to `Download/GalaxDeck`, or share from **Samsung My Files** straight to `~/Downloads`.
-- **Mac-to-Phone Audio (`:47896`)**: Stream macOS audio to your phone over raw TCP without virtual audio drivers like BlackHole, complete with jitter-buffer and drift telemetry.
-
----
-
-## Requirements
-
-- **Mac**: macOS 14+ (Apple Silicon or Intel), Homebrew packages `android-platform-tools` and `scrcpy` (`5.1+` recommended for `--flex-display`).
-- **Android**: Android 10+ (API 29+). Samsung Galaxy with One UI / Samsung DeX is required for DeX desktop mode; all continuity features (file transfer, audio, notifications, trackpad) work on standard Android devices.
-
 ---
 
 ## Quick Start
+
+First-Time USB Setup (Required for Initial ADB Connection)
+
+Before connecting your phone to GalaxDeck for the first time, you must enable Android Developer Options and USB Debugging on your Samsung Galaxy device. Open Settings → About phone → Software information, then tap Build number seven times consecutively until the message "Developer mode has been enabled" appears. Return to the main Settings screen, open the newly available Developer options menu, and enable USB debugging. Next, connect your phone directly to your Mac using a USB data cable (not a charge-only cable). Unlock your phone and, when prompted with "Allow USB debugging?", select Allow and optionally enable Always allow from this computer to avoid repeating the authorization step. If macOS or the ADB connection does not recognize the device immediately, reconnect the cable and verify the connection using adb devices in Terminal. Your phone should appear with the status device. Once the initial USB connection is established and authorized, GalaxDeck can use ADB to initialize DeX and configure Wireless ADB (adb tcpip 5555), allowing supported DeX functionality to continue over Wi-Fi without keeping the USB cable connected. Keep USB debugging enabled for ADB-based features; the QR-paired continuity features can operate independently without ADB.
+
 
 ### Option A: Install Prebuilt Releases (Recommended)
 
@@ -123,6 +100,36 @@ cd companion-kmp
 ./gradlew :androidApp:assembleDebug
 adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
+
+
+## Cable-Free Continuity (No ADB Required)
+
+Even when no USB cable is attached and ADB is disabled:
+
+- **Bonjour (`_galaxdeck._tcp`) and QR Pairing**: Scan the pairing QR code from the macOS Settings window once; subsequent connections discover your Mac automatically on the local network.
+- **Two-Way File Drop (`:47893`)**: Send files or folders (zipped automatically) from macOS to `Download/GalaxDeck`, or share from **Samsung My Files** straight to `~/Downloads`.
+- **Mac-to-Phone Audio (`:47896`)**: Stream macOS audio to your phone over raw TCP without virtual audio drivers like BlackHole, complete with jitter-buffer and drift telemetry.
+
+---
+
+## Requirements
+
+- **Mac**: macOS 14+ (Apple Silicon or Intel), Homebrew packages `android-platform-tools` and `scrcpy` (`5.1+` recommended for `--flex-display`).
+- **Android**: Android 10+ (API 29+). Samsung Galaxy with One UI / Samsung DeX is required for DeX desktop mode; all continuity features (file transfer, audio, notifications, trackpad) work on standard Android devices.
+
+---
+
+## Key Capabilities
+
+| Capability | Description | Works Without USB / ADB |
+|---|---|---|
+| **Samsung DeX on macOS** | Streams One UI 8+ / Android DeX in a dynamically resizable `H.265` 60 FPS window (`scrcpy 5.1` `--flex-display`) with a floating control sidebar | Requires Wireless ADB (`5555`) or USB |
+| **Two-Way File Sharing** | Drag and drop files or folders onto the Mac menu bar, or share directly from **Samsung My Files** and Gallery to `~/Downloads` | **Yes** (Companion Wi-Fi) |
+| **Mac Audio to Phone** | Captures macOS system audio via `ScreenCaptureKit` and streams 48 kHz 16-bit PCM to Android `AudioTrack` with clock-drift compensation | **Yes** (Companion Wi-Fi) |
+| **Phone Audio and Microphone** | Routes phone/DeX audio to Mac speakers, Phone, or Both, or uses your phone as a Mac microphone / voice memo recorder | Wireless ADB / USB (with Wi-Fi fallback) |
+| **Notifications and 2FA Autofill** | Mirrors Android notifications to macOS banners, supports inline replies, and copies incoming 2FA verification codes to the Mac clipboard | **Yes** (Companion Wi-Fi) |
+| **Remote Trackpad and Macros** | Multi-touch Mac trackpad control, keyboard shortcuts (`Cmd+C`, `Cmd+V`, Spotlight), and custom action macros from your phone | **Yes** (Companion Wi-Fi) |
+| **Finder WebDAV and Local MCP** | One-click macOS **Finder** WebDAV mount scoped to `/sdcard`, plus a Bearer-authenticated local HTTP/MCP bridge for automation | Wireless ADB / USB (WebDAV) & Wi-Fi (MCP) |
 
 ---
 
