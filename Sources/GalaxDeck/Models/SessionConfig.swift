@@ -111,6 +111,9 @@ struct SessionConfig: Codable, Equatable, Sendable {
     var imageClipboardSyncEnabled: Bool? = false
     var autoClipboardSyncEnabled: Bool? = true
     var autoStartRemoteTunnelEnabled: Bool? = false
+    var customCloudflareToken: String? = nil
+    var customCloudflareURL: String? = nil
+    var lastKnownPhoneIP: String? = nil
     var dropFolderEnabled: Bool? = false
     var audioSourceKindRaw: String? = AudioCaptureSourceKind.blackhole.rawValue
     var audioMonitorEnabled: Bool? = true
@@ -159,6 +162,22 @@ struct SessionConfig: Codable, Equatable, Sendable {
     var autoStartRemoteTunnel: Bool {
         get { autoStartRemoteTunnelEnabled ?? false }
         set { autoStartRemoteTunnelEnabled = newValue }
+    }
+
+    var cloudflareToken: String {
+        get { customCloudflareToken ?? "" }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            customCloudflareToken = trimmed.isEmpty ? nil : trimmed
+        }
+    }
+
+    var cloudflareNamedURL: String {
+        get { customCloudflareURL ?? "" }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            customCloudflareURL = trimmed.isEmpty ? nil : trimmed
+        }
     }
 
     var dropFolderSync: Bool {

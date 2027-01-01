@@ -76,11 +76,14 @@
             </intent-filter>
         </service>
 
+        <receiver
+            android:name=".notification.NotificationActionReceiver"
+            android:exported="false" />
+
         <service
             android:name=".service.DexTileService"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher"
             android:label="@string/tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

@@ -53,19 +53,19 @@ struct LogDrawerView: View {
             }
         }
         .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(DexTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(.quaternary, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(DexTheme.border, lineWidth: 1)
         )
     }
 
     private func color(for level: LogEntry.Level) -> Color {
         switch level {
-        case .info: return .secondary
-        case .success: return .green
-        case .warning: return .orange
-        case .error: return .red
+        case .info: return .white.opacity(0.55)
+        case .success: return DexTheme.emerald
+        case .warning: return DexTheme.amber
+        case .error: return DexTheme.coral
         }
     }
 }

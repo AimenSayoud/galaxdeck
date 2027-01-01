@@ -179,6 +179,29 @@ sealed interface BridgeMessage {
         val timestampMs: Long = 0L
     ) : BridgeMessage
 
+    @Serializable
+    @SerialName("hello_ack")
+    data class HelloAck(
+        val macName: String = "Mac",
+        val localIP: String? = null,
+        val tunnelUrl: String? = null,
+        val protocolVersion: Int = PROTOCOL_VERSION,
+        val serverTimeMs: Long = 0L
+    ) : BridgeMessage
+
+    @Serializable
+    @SerialName("hello_rejected")
+    data class HelloRejected(
+        val reason: String = "Pairing token rejected"
+    ) : BridgeMessage
+
+    @Serializable
+    @SerialName("tunnel_update")
+    data class TunnelUpdate(
+        val tunnelUrl: String? = null,
+        val localIP: String? = null
+    ) : BridgeMessage
+
     /** Mac -> phone: a file is ready to pull from the binary port (works without ADB). */
     @Serializable
     @SerialName("file_offer")
@@ -186,7 +209,32 @@ sealed interface BridgeMessage {
         val offerId: String,
         val name: String,
         val size: Long = -1L,
-        val mimeType: String = "application/octet-stream"
+        val mimeType: String = "application/octet-stream",
+        val batchId: String? = null,
+        val batchIndex: Int = 1,
+        val batchCount: Int = 1
+    ) : BridgeMessage
+
+    @Serializable
+    @SerialName("file_offer_ack")
+    data class FileOfferAck(
+        val offerId: String,
+        val status: String,
+        val savedPath: String? = null,
+        val error: String? = null
+    ) : BridgeMessage
+
+    @Serializable
+    @SerialName("transfer_progress")
+    data class TransferProgress(
+        val transferId: String,
+        val fileName: String,
+        val direction: String,
+        val bytesDone: Long,
+        val totalBytes: Long,
+        val state: String,
+        val speedBps: Long = 0L,
+        val error: String? = null
     ) : BridgeMessage
 
     /** Mac -> phone: start/stop pulling Mac PCM audio from AudioBridgeServer (no ADB). */
@@ -200,7 +248,8 @@ sealed interface BridgeMessage {
     @Serializable
     @SerialName("heartbeat")
     data class Heartbeat(
-        val timestampMs: Long
+        val timestampMs: Long,
+        val isReply: Boolean = false
     ) : BridgeMessage
 
     companion object {

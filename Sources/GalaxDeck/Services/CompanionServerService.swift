@@ -6,10 +6,11 @@ import Security
 enum CompanionTransport: String, Sendable {
     case wifi = "Wi-Fi"
     case tunnel = "Cloudflare"
+    case usb = "USB"
 }
 
 enum CompanionIncomingEvent: Sendable {
-    case connected(deviceName: String, model: String, transport: CompanionTransport)
+    case connected(deviceName: String, model: String, transport: CompanionTransport, peerIP: String?)
     case disconnected
     case rejected(reason: String)
     case telemetry(battery: Int, charging: Bool, tempC: Double)
@@ -17,6 +18,9 @@ enum CompanionIncomingEvent: Sendable {
     case sharePayload(kind: String, content: String, title: String?)
     case macCommand(command: String, argument: String?)
     case nowPlaying(title: String, artist: String, source: String, isPlaying: Bool)
+    case transferProgress(id: String, fileName: String, direction: String, bytesDone: Int64, totalBytes: Int64, speedBps: Int64, state: String, error: String?)
+    case fileOfferAck(offerId: String, status: String, savedPath: String?, error: String?)
+    case networkIPChanged(localIP: String?)
 }
 
 final class CompanionServerService: @unchecked Sendable {
@@ -25,13 +29,17 @@ final class CompanionServerService: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.aymen.galaxdeck.companion-server")
     private var listener: NWListener?
+    private var pathMonitor: NWPathMonitor?
+    private var lastAdvertisedLocalIP: String?
     private var activeConnection: NWConnection?
     private var activeTransport: CompanionTransport?
     private var pendingDisconnectWorkItem: DispatchWorkItem?
     private var heartbeatTimer: DispatchSourceTimer?
     private var lastSeenAt: Date = .distantPast
     private var isAuthenticated = false
+    private var shouldRunListener = false
     private(set) var pairingToken: String
+    var currentTunnelURLProvider: (@Sendable () -> String?)?
     var onEvent: (@Sendable (CompanionIncomingEvent) -> Void)?
 
     init() {
@@ -48,23 +56,57 @@ final class CompanionServerService: @unchecked Sendable {
         let fresh = Self.generateRandomToken()
         UserDefaults.standard.set(fresh, forKey: Self.tokenDefaultsKey)
         pairingToken = fresh
-        pendingDisconnectWorkItem?.cancel()
-        pendingDisconnectWorkItem = nil
-        activeConnection?.cancel()
-        activeConnection = nil
-        activeTransport = nil
-        isAuthenticated = false
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.stopHeartbeat()
+            self.pendingDisconnectWorkItem?.cancel()
+            self.pendingDisconnectWorkItem = nil
+            self.activeConnection?.cancel()
+            self.activeConnection = nil
+            self.activeTransport = nil
+            self.isAuthenticated = false
+        }
         return fresh
     }
 
     func start() {
-        guard listener == nil else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.shouldRunListener = true
+            self.startListenerIfNeeded()
+            self.startPathMonitorIfNeeded()
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.shouldRunListener = false
+            self.stopHeartbeat()
+            self.pendingDisconnectWorkItem?.cancel()
+            self.pendingDisconnectWorkItem = nil
+            self.activeConnection?.cancel()
+            self.activeConnection = nil
+            self.activeTransport = nil
+            self.pathMonitor?.cancel()
+            self.pathMonitor = nil
+            self.listener?.cancel()
+            self.listener = nil
+            self.isAuthenticated = false
+        }
+    }
+
+    private func startListenerIfNeeded() {
+        guard shouldRunListener, listener == nil else { return }
 
         let wsOptions = NWProtocolWebSocket.Options()
         wsOptions.autoReplyPing = true
 
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
+        if let tcp = parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
+            tcp.noDelay = true
+        }
         parameters.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
         guard let nwPort = NWEndpoint.Port(rawValue: Self.port),
@@ -75,24 +117,43 @@ final class CompanionServerService: @unchecked Sendable {
         let hostName = Host.current().localizedName ?? "MacBook"
         newListener.service = NWListener.Service(name: hostName, type: "_galaxdeck._tcp")
 
+        newListener.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            if case .failed = state {
+                self.listener?.cancel()
+                self.listener = nil
+                guard self.shouldRunListener else { return }
+                self.queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    self?.startListenerIfNeeded()
+                }
+            }
+        }
+
         newListener.newConnectionHandler = { [weak self] connection in
             self?.handleNewConnection(connection)
         }
 
         newListener.start(queue: queue)
         listener = newListener
+        lastAdvertisedLocalIP = Self.localWiFiIPv4()
     }
 
-    func stop() {
-        stopHeartbeat()
-        pendingDisconnectWorkItem?.cancel()
-        pendingDisconnectWorkItem = nil
-        activeConnection?.cancel()
-        activeConnection = nil
-        activeTransport = nil
-        listener?.cancel()
-        listener = nil
-        isAuthenticated = false
+    private func startPathMonitorIfNeeded() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            guard let self else { return }
+            let ip = Self.localWiFiIPv4()
+            if ip != self.lastAdvertisedLocalIP {
+                self.lastAdvertisedLocalIP = ip
+                self.onEvent?(.networkIPChanged(localIP: ip))
+                if self.isAuthenticated {
+                    self.sendTunnelUpdate(tunnelURL: self.currentTunnelURLProvider?(), localIP: ip)
+                }
+            }
+        }
+        monitor.start(queue: queue)
+        pathMonitor = monitor
     }
 
     private func startHeartbeat() {
@@ -102,8 +163,8 @@ final class CompanionServerService: @unchecked Sendable {
         timer.schedule(deadline: .now() + 5.0, repeating: 5.0)
         timer.setEventHandler { [weak self] in
             guard let self, self.isAuthenticated, let connection = self.activeConnection else { return }
-            if Date().timeIntervalSince(self.lastSeenAt) > 13.0 {
-                // Dead half-open socket (e.g. phone switched from hotspot to 5G without TCP FIN).
+            let timeout: TimeInterval = (self.activeTransport == .tunnel) ? 24.0 : 14.0
+            if Date().timeIntervalSince(self.lastSeenAt) > timeout {
                 self.stopHeartbeat()
                 self.activeConnection = nil
                 self.activeTransport = nil
@@ -168,6 +229,19 @@ final class CompanionServerService: @unchecked Sendable {
         ])
     }
 
+    func sendTunnelUpdate(tunnelURL: String?, localIP: String? = nil) {
+        var payload: [String: Any] = ["type": "tunnel_update"]
+        if let tunnelURL, !tunnelURL.isEmpty {
+            payload["tunnelUrl"] = tunnelURL
+        }
+        let resolvedIP = localIP ?? Self.localWiFiIPv4()
+        if let resolvedIP, !resolvedIP.isEmpty {
+            payload["localIP"] = resolvedIP
+        }
+        guard payload.count > 1 else { return }
+        sendJSONObject(payload)
+    }
+
     func sendFileReceived(name: String, remotePath: String, isDirectory: Bool) {
         sendJSONObject([
             "type": "file_received",
@@ -179,14 +253,26 @@ final class CompanionServerService: @unchecked Sendable {
     }
 
     /// Tells the phone a file is ready; the phone pulls it from BinaryDropServer (no ADB).
-    func sendFileOffer(offerId: String, name: String, size: Int64, mimeType: String) {
-        sendJSONObject([
+    func sendFileOffer(
+        offerId: String,
+        name: String,
+        size: Int64,
+        mimeType: String,
+        batchId: String? = nil,
+        batchIndex: Int = 1,
+        batchCount: Int = 1
+    ) {
+        var payload: [String: Any] = [
             "type": "file_offer",
             "offerId": offerId,
             "name": name,
             "size": size,
-            "mimeType": mimeType
-        ])
+            "mimeType": mimeType,
+            "batchIndex": batchIndex,
+            "batchCount": batchCount
+        ]
+        if let batchId { payload["batchId"] = batchId }
+        sendJSONObject(payload)
     }
 
     /// Tells the phone to start/stop pulling Mac system audio from AudioBridgeServer (no ADB).
@@ -198,17 +284,15 @@ final class CompanionServerService: @unchecked Sendable {
         ])
     }
 
-    private func sendJSONObject(_ object: [String: Any]) {
+    private func sendJSONObject(_ object: [String: Any], on targetConnection: NWConnection? = nil) {
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
         queue.async { [weak self] in
-            guard let self,
-                  self.isAuthenticated,
-                  let connection = self.activeConnection else {
-                return
-            }
+            guard let self else { return }
+            let conn = targetConnection ?? (self.isAuthenticated ? self.activeConnection : nil)
+            guard let conn else { return }
             let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
             let context = NWConnection.ContentContext(identifier: "ws-text", metadata: [metadata])
-            connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+            conn.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
         }
     }
 
@@ -227,15 +311,22 @@ final class CompanionServerService: @unchecked Sendable {
         return uri
     }
 
-    static func localWiFiIPv4(interfaceName: String = "en0") -> String? {
+    /// Discovers the best active non-loopback IPv4 address across Wi-Fi/Ethernet/Hotspot interfaces.
+    static func localWiFiIPv4() -> String? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
         defer { freeifaddrs(ifaddr) }
 
+        var preferred: [String: String] = [:]
+        var fallback: String?
+
         var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = ptr {
             let name = String(cString: current.pointee.ifa_name)
-            if name == interfaceName,
+            let flags = Int32(current.pointee.ifa_flags)
+            let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            if isUp && !isLoopback,
                let addr = current.pointee.ifa_addr,
                addr.pointee.sa_family == UInt8(AF_INET) {
                 var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
@@ -250,26 +341,39 @@ final class CompanionServerService: @unchecked Sendable {
                 ) == 0 {
                     let end = hostname.firstIndex(of: 0) ?? hostname.endIndex
                     let ip = String(decoding: hostname[..<end].map { UInt8(bitPattern: $0) }, as: UTF8.self)
-                    if !ip.isEmpty && !ip.hasPrefix("127.") {
-                        return ip
+                    if !ip.isEmpty && !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.") {
+                        if ["en0", "en1", "en2", "en3", "bridge100"].contains(name) {
+                            preferred[name] = ip
+                        } else if fallback == nil {
+                            fallback = ip
+                        }
                     }
                 }
             }
             ptr = current.pointee.ifa_next
         }
-        return nil
+
+        for candidate in ["en0", "en1", "en2", "en3", "bridge100"] {
+            if let ip = preferred[candidate] { return ip }
+        }
+        return fallback
     }
 
     private func handleNewConnection(_ connection: NWConnection) {
-        // Keep any existing authenticated session alive until this candidate authenticates.
-        // Priority is enforced on `hello` (Wi-Fi always wins over Cloudflare).
+        // Close unauthenticated scanners/stale sockets after 8s.
+        queue.asyncAfter(deadline: .now() + 8.0) { [weak self, weak connection] in
+            guard let self, let connection else { return }
+            if self.activeConnection !== connection {
+                connection.cancel()
+            }
+        }
+
         connection.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
             case .ready:
                 self.receiveNextMessage(on: connection)
             case .failed, .cancelled:
-                // Only schedule disconnect if this is still the active connection.
                 guard self.activeConnection === connection else { return }
                 self.stopHeartbeat()
                 self.activeConnection = nil
@@ -294,6 +398,26 @@ final class CompanionServerService: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 
+    private static func extractPeerIPv4(endpoint: NWEndpoint) -> String? {
+        guard case .hostPort(let host, _) = endpoint else { return nil }
+        var text = "\(host)"
+        if let pct = text.firstIndex(of: "%") {
+            text = String(text[..<pct])
+        }
+        if text.hasPrefix("::ffff:") {
+            text = String(text.dropFirst("::ffff:".count))
+        }
+        let lower = text.lowercased()
+        if lower.hasPrefix("127.") || lower == "::1" || lower == "localhost" {
+            return nil
+        }
+        let octets = text.split(separator: ".")
+        guard octets.count == 4, octets.allSatisfy({ Int($0).map { (0...255).contains($0) } == true }) else {
+            return nil
+        }
+        return text
+    }
+
     private static func isLoopback(endpoint: NWEndpoint) -> Bool {
         if case .hostPort(let host, _) = endpoint {
             let text = "\(host)".lowercased()
@@ -309,14 +433,17 @@ final class CompanionServerService: @unchecked Sendable {
                 self.lastSeenAt = Date()
             }
             if let data, !data.isEmpty {
-                let isText = (context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata)?.opcode == .text
-                if isText || String(data: data, encoding: .utf8) != nil {
+                let opcode = (context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata)?.opcode
+                if opcode == .text || (opcode == nil && String(data: data, encoding: .utf8) != nil) {
                     self.processIncomingJSON(data, on: connection)
                 }
             }
-            if error == nil {
-                self.receiveNextMessage(on: connection)
+            if let error {
+                _ = error
+                connection.cancel()
+                return
             }
+            self.receiveNextMessage(on: connection)
         }
     }
 
@@ -329,19 +456,37 @@ final class CompanionServerService: @unchecked Sendable {
         if type == "hello" {
             let token = obj["pairingToken"] as? String ?? ""
             guard constantTimeEquals(token, pairingToken) else {
+                let reject: [String: Any] = [
+                    "type": "hello_rejected",
+                    "reason": "Pairing token changed — re-scan Mac QR"
+                ]
+                if let rejData = try? JSONSerialization.data(withJSONObject: reject) {
+                    let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+                    let ctx = NWConnection.ContentContext(identifier: "ws-reject", metadata: [meta])
+                    connection.send(content: rejData, contentContext: ctx, isComplete: true, completion: .contentProcessed { _ in
+                        connection.cancel()
+                    })
+                } else {
+                    connection.cancel()
+                }
                 onEvent?(.rejected(reason: "Invalid QR pairing token"))
-                connection.cancel()
                 return
             }
+
             let deviceName = obj["deviceName"] as? String ?? "Android"
             let model = obj["model"] as? String ?? "Samsung"
             let declaredTransport = (obj["transport"] as? String)?.lowercased()
-            let isTunnel = (declaredTransport == "tunnel") || Self.isLoopback(endpoint: connection.endpoint)
-            let newTransport: CompanionTransport = isTunnel ? .tunnel : .wifi
+            let newTransport: CompanionTransport = switch declaredTransport {
+            case "tunnel": .tunnel
+            case "usb": .usb
+            case "wifi": .wifi
+            default: Self.isLoopback(endpoint: connection.endpoint) ? .tunnel : .wifi
+            }
+            let peerIP = (newTransport == .wifi) ? Self.extractPeerIPv4(endpoint: connection.endpoint) : nil
 
-            // Strict priority: never let a lower-priority Cloudflare socket replace a live Wi-Fi session.
+            // Strict priority: never let a lower-priority Cloudflare socket replace a live Wi-Fi/USB session.
             if activeConnection != nil, activeConnection !== connection, isAuthenticated,
-               activeTransport == .wifi, newTransport == .tunnel {
+               (activeTransport == .wifi || activeTransport == .usb), newTransport == .tunnel {
                 connection.cancel()
                 return
             }
@@ -359,8 +504,19 @@ final class CompanionServerService: @unchecked Sendable {
                 previous?.cancel()
             }
 
+            // Send immediate HelloAck with refreshed Mac IP + Cloudflare URL so phone stays synced automatically.
+            var ack: [String: Any] = [
+                "type": "hello_ack",
+                "macName": Host.current().localizedName ?? "Mac",
+                "protocolVersion": 1,
+                "serverTimeMs": Int64(Date().timeIntervalSince1970 * 1000)
+            ]
+            if let localIP = Self.localWiFiIPv4() { ack["localIP"] = localIP }
+            if let tunnel = currentTunnelURLProvider?(), !tunnel.isEmpty { ack["tunnelUrl"] = tunnel }
+            sendJSONObject(ack, on: connection)
+
             if !wasSameLink {
-                onEvent?(.connected(deviceName: deviceName, model: model, transport: newTransport))
+                onEvent?(.connected(deviceName: deviceName, model: model, transport: newTransport, peerIP: peerIP))
             }
             return
         }
@@ -371,6 +527,11 @@ final class CompanionServerService: @unchecked Sendable {
         }
 
         switch type {
+        case "heartbeat":
+            let isReply = (obj["isReply"] as? Bool) ?? false
+            if !isReply, let ts = obj["timestampMs"] {
+                sendJSONObject(["type": "heartbeat", "timestampMs": ts, "isReply": true], on: connection)
+            }
         case "telemetry":
             if let bat = obj["batteryPercent"] as? Int,
                let charging = obj["isCharging"] as? Bool,
@@ -400,6 +561,22 @@ final class CompanionServerService: @unchecked Sendable {
             let source = obj["source"] as? String ?? "Phone"
             let playing = obj["isPlaying"] as? Bool ?? false
             onEvent?(.nowPlaying(title: title, artist: artist, source: source, isPlaying: playing))
+        case "transfer_progress":
+            if let id = obj["transferId"] as? String,
+               let name = obj["fileName"] as? String {
+                let dir = obj["direction"] as? String ?? "upload"
+                let done = (obj["bytesDone"] as? NSNumber)?.int64Value ?? 0
+                let total = (obj["totalBytes"] as? NSNumber)?.int64Value ?? -1
+                let speed = (obj["speedBps"] as? NSNumber)?.int64Value ?? 0
+                let state = obj["state"] as? String ?? "active"
+                let err = obj["error"] as? String
+                onEvent?(.transferProgress(id: id, fileName: name, direction: dir, bytesDone: done, totalBytes: total, speedBps: speed, state: state, error: err))
+            }
+        case "file_offer_ack":
+            if let offerId = obj["offerId"] as? String,
+               let status = obj["status"] as? String {
+                onEvent?(.fileOfferAck(offerId: offerId, status: status, savedPath: obj["savedPath"] as? String, error: obj["error"] as? String))
+            }
         case "trackpad":
             let action = obj["action"] as? String ?? "MOVE"
             let dx = (obj["dx"] as? NSNumber)?.doubleValue ?? 0

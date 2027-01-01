@@ -10,6 +10,9 @@ import com.aymen.dexbridge.shared.protocol.BridgeMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 class BonjourDiscovery(private val context: Context) {
@@ -18,6 +21,7 @@ class BonjourDiscovery(private val context: Context) {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val resolveExecutor = Executors.newSingleThreadExecutor()
+    private val registeredCallbacks = ConcurrentHashMap<String, NsdManager.ServiceInfoCallback>()
 
     private val _discoveredHosts = MutableStateFlow<List<DiscoveredMacHost>>(emptyList())
     val discoveredHosts: StateFlow<List<DiscoveredMacHost>> = _discoveredHosts.asStateFlow()
@@ -26,7 +30,7 @@ class BonjourDiscovery(private val context: Context) {
         if (discoveryListener != null) return
 
         multicastLock = wifiManager.createMulticastLock("GalaxDeckNsdLock").apply {
-            setReferenceCounted(true)
+            setReferenceCounted(false)
             runCatching { acquire() }
         }
 
@@ -38,7 +42,9 @@ class BonjourDiscovery(private val context: Context) {
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                _discoveredHosts.value = _discoveredHosts.value.filterNot { it.name == serviceInfo.serviceName }
+                val name = serviceInfo.serviceName
+                unregisterCallback(name)
+                _discoveredHosts.value = _discoveredHosts.value.filterNot { it.name == name }
             }
 
             override fun onDiscoveryStopped(serviceType: String) {}
@@ -58,42 +64,82 @@ class BonjourDiscovery(private val context: Context) {
         }
     }
 
+    fun restartDiscovery() {
+        stopDiscovery()
+        startDiscovery()
+    }
+
     fun stopDiscovery() {
         discoveryListener?.let { listener ->
             runCatching { nsdManager.stopServiceDiscovery(listener) }
         }
         discoveryListener = null
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            registeredCallbacks.keys.toList().forEach { unregisterCallback(it) }
+        }
+        registeredCallbacks.clear()
+
         multicastLock?.let { lock ->
             if (lock.isHeld) runCatching { lock.release() }
         }
         multicastLock = null
     }
 
+    private fun unregisterCallback(serviceName: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            registeredCallbacks.remove(serviceName)?.let { cb ->
+                runCatching { nsdManager.unregisterServiceInfoCallback(cb) }
+            }
+        }
+    }
+
     private fun resolveService(serviceInfo: NsdServiceInfo) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            nsdManager.registerServiceInfoCallback(
-                serviceInfo,
-                resolveExecutor,
-                object : NsdManager.ServiceInfoCallback {
-                    override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
-                    override fun onServiceUpdated(info: NsdServiceInfo) {
-                        val host = info.hostAddresses.firstOrNull()?.hostAddress ?: return
-                        upsertHost(DiscoveredMacHost(info.serviceName, host, info.port))
-                    }
-                    override fun onServiceLost() {}
-                    override fun onServiceInfoCallbackUnregistered() {}
+            val name = serviceInfo.serviceName
+            unregisterCallback(name)
+            val callback = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                    registeredCallbacks.remove(name)
                 }
-            )
+                override fun onServiceUpdated(info: NsdServiceInfo) {
+                    val addr = pickBestAddress(info.hostAddresses) ?: return
+                    upsertHost(DiscoveredMacHost(info.serviceName, addr, info.port))
+                }
+                override fun onServiceLost() {
+                    registeredCallbacks.remove(name)
+                    _discoveredHosts.value = _discoveredHosts.value.filterNot { it.name == name }
+                }
+                override fun onServiceInfoCallbackUnregistered() {}
+            }
+            registeredCallbacks[name] = callback
+            runCatching {
+                nsdManager.registerServiceInfoCallback(serviceInfo, resolveExecutor, callback)
+            }.onFailure {
+                registeredCallbacks.remove(name)
+            }
         } else {
             @Suppress("DEPRECATION")
-            nsdManager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-                override fun onServiceResolved(info: NsdServiceInfo) {
-                    val host = info.host?.hostAddress ?: return
-                    upsertHost(DiscoveredMacHost(info.serviceName, host, info.port))
-                }
-            })
+            runCatching {
+                nsdManager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+                    override fun onServiceResolved(info: NsdServiceInfo) {
+                        val host = info.host?.let { pickBestAddress(listOf(it)) } ?: return
+                        upsertHost(DiscoveredMacHost(info.serviceName, host, info.port))
+                    }
+                })
+            }
         }
+    }
+
+    private fun pickBestAddress(addresses: List<InetAddress>): String? {
+        // Prefer IPv4; skip link-local IPv6 addresses that break ws:// URLs.
+        val ipv4 = addresses.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress
+        if (ipv4 != null) return ipv4
+        return addresses
+            .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            ?.hostAddress
+            ?.substringBefore('%')
     }
 
     private fun upsertHost(host: DiscoveredMacHost) {

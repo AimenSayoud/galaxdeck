@@ -117,11 +117,30 @@ import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import kotlin.math.abs
 import kotlin.math.hypot
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Badge
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aymen.dexbridge.android.audio.AudioPlaybackState
 import com.aymen.dexbridge.android.audio.AudioStreamMode
 import com.aymen.dexbridge.android.audio.UpSource
+import com.aymen.dexbridge.android.notification.DexNotificationManager
+import com.aymen.dexbridge.android.notification.NotificationSettingsState
+import com.aymen.dexbridge.android.share.PendingFileOffer
+import com.aymen.dexbridge.android.share.ReceivedFileRecord
+import com.aymen.dexbridge.android.share.TransferRecord
+import com.aymen.dexbridge.android.ui.components.DexActiveTransfersBanner
 import com.aymen.dexbridge.android.ui.components.DexCard
+import com.aymen.dexbridge.android.ui.components.DexPulseDot
 import com.aymen.dexbridge.android.ui.components.DexSectionHeader
 import com.aymen.dexbridge.android.ui.components.DexStatusPill
 import com.aymen.dexbridge.android.ui.components.DexTile
@@ -144,11 +163,17 @@ private enum class CompanionTab(val label: String, val icon: ImageVector) {
 }
 
 @Composable
-fun DashboardScreen(viewModel: MainViewModel) {
+fun DashboardScreen(
+    viewModel: MainViewModel,
+    deepLinkTab: String? = null,
+    onConsumeDeepLinkTab: () -> Unit = {}
+) {
     val state by viewModel.connectionState.collectAsStateWithLifecycle()
     val hosts by viewModel.discoveredHosts.collectAsStateWithLifecycle()
     val hasNotifAccess by viewModel.notificationAccessGranted.collectAsStateWithLifecycle()
     val pairedMacName by viewModel.pairedMacName.collectAsStateWithLifecycle()
+    val hasSavedPairing by viewModel.hasSavedPairing.collectAsStateWithLifecycle()
+    val savedCloudflareAvailable by viewModel.savedCloudflareAvailable.collectAsStateWithLifecycle()
     val scanStatus by viewModel.scanStatusMessage.collectAsStateWithLifecycle()
     val activeAudio by viewModel.activeAudioCommand.collectAsStateWithLifecycle()
     val isPhoneMicActive by viewModel.isPhoneMicActive.collectAsStateWithLifecycle()
@@ -156,17 +181,20 @@ fun DashboardScreen(viewModel: MainViewModel) {
     val nowPlaying by viewModel.nowPlaying.collectAsStateWithLifecycle()
     val isPrivacyShieldOn by viewModel.isPrivacyShieldOn.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
-    val isUploading by viewModel.isUploadingFiles.collectAsStateWithLifecycle()
-    val uploadProgress by viewModel.uploadProgress.collectAsStateWithLifecycle()
-    val uploadingFileName by viewModel.uploadingFileName.collectAsStateWithLifecycle()
+    val activeTransfers by viewModel.activeTransfers.collectAsStateWithLifecycle()
+    val pendingOffers by viewModel.pendingOffers.collectAsStateWithLifecycle()
     val availableApks by viewModel.availableApks.collectAsStateWithLifecycle()
     val transferHistory by viewModel.transferHistory.collectAsStateWithLifecycle()
     val receivedFromMac by viewModel.receivedFromMac.collectAsStateWithLifecycle()
     val trackpadSensitivity by viewModel.trackpadSensitivity.collectAsStateWithLifecycle()
+    val naturalScroll by viewModel.naturalScroll.collectAsStateWithLifecycle()
     val macTelemetry by viewModel.macTelemetry.collectAsStateWithLifecycle()
     val customMacros by viewModel.customMacros.collectAsStateWithLifecycle()
     val requireBiometric by viewModel.requireBiometric.collectAsStateWithLifecycle()
     val recentNotifications by viewModel.recentNotifications.collectAsStateWithLifecycle()
+    val notificationItems by viewModel.notificationItems.collectAsStateWithLifecycle()
+    val unreadNotifCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
+    val notificationPrefs by viewModel.notificationPrefs.collectAsStateWithLifecycle()
     val audioPlaybackState by viewModel.audioPlaybackState.collectAsStateWithLifecycle()
     val audioMode by viewModel.audioMode.collectAsStateWithLifecycle()
     val hasMicPermission by viewModel.hasMicPermission.collectAsStateWithLifecycle()
@@ -178,6 +206,40 @@ fun DashboardScreen(viewModel: MainViewModel) {
     }
 
     var currentTab by remember { mutableStateOf(CompanionTab.CONNECT) }
+    var showNotifSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(deepLinkTab) {
+        when (deepLinkTab?.lowercase()) {
+            "connect" -> currentTab = CompanionTab.CONNECT
+            "deck" -> currentTab = CompanionTab.DECK
+            "pad" -> currentTab = CompanionTab.PAD
+            "share" -> currentTab = CompanionTab.SHARE
+            "settings", "system" -> currentTab = CompanionTab.SETTINGS
+        }
+        if (deepLinkTab != null) onConsumeDeepLinkTab()
+    }
+
+    if (showNotifSheet) {
+        NotificationCenterSheet(
+            items = notificationItems,
+            onDismiss = { showNotifSheet = false },
+            onMarkAllRead = { viewModel.markNotificationsRead() },
+            onClear = { viewModel.clearNotifications(it) },
+            onDismissItem = { viewModel.dismissNotification(it) },
+            onCopyText = { viewModel.copyTextToClipboard(it) },
+            onOpenUrl = { viewModel.openUrl(it) },
+            onOpenFileUri = { uriStr ->
+                viewModel.openReceivedFile(
+                    ReceivedFileRecord(
+                        name = "File",
+                        remotePath = "",
+                        contentUri = uriStr,
+                        timestampLabel = ""
+                    )
+                )
+            }
+        )
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 600.dp
@@ -249,7 +311,21 @@ fun DashboardScreen(viewModel: MainViewModel) {
                             .fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        HeaderBar(state = state, pairedMacName = pairedMacName, telemetry = telemetry)
+                        HeaderBar(
+                            state = state,
+                            pairedMacName = pairedMacName,
+                            telemetry = telemetry,
+                            unreadCount = unreadNotifCount,
+                            onOpenNotifications = {
+                                viewModel.markNotificationsRead()
+                                showNotifSheet = true
+                            }
+                        )
+
+                        DexActiveTransfersBanner(
+                            transfers = activeTransfers,
+                            onCancel = { viewModel.cancelTransfer(it) }
+                        )
 
                         when (currentTab) {
                             CompanionTab.CONNECT -> ConnectContent(
@@ -257,12 +333,15 @@ fun DashboardScreen(viewModel: MainViewModel) {
                                 state = state,
                                 hosts = hosts,
                                 pairedMacName = pairedMacName,
+                                hasSavedPairing = hasSavedPairing,
+                                savedCloudflareAvailable = savedCloudflareAvailable,
                                 scanStatus = scanStatus,
                                 macTelemetry = macTelemetry,
                                 audioPlaybackState = audioPlaybackState,
                                 audioMode = audioMode,
                                 hasMicPermission = hasMicPermission,
                                 onScanQr = { viewModel.handleScannedQrUri(it) },
+                                onScanError = { viewModel.showMessage(it) },
                                 onConnect = { host, port -> viewModel.connect(host, port) },
                                 onReconnect = { viewModel.reconnectSaved() },
                                 onDisconnect = { viewModel.disconnect() },
@@ -295,6 +374,8 @@ fun DashboardScreen(viewModel: MainViewModel) {
                             CompanionTab.PAD -> TrackpadContent(
                                 isConnected = state is ConnectionState.Connected,
                                 sensitivity = trackpadSensitivity,
+                                naturalScroll = naturalScroll,
+                                onNaturalScrollChange = { viewModel.setNaturalScroll(it) },
                                 onSensitivityChange = { viewModel.setTrackpadSensitivity(it) },
                                 onTrackpad = { action, dx, dy, sy, sx -> viewModel.sendTrackpad(action, dx, dy, sy, sx) },
                                 onSendKeyboardText = { viewModel.sendKeyboardText(it) },
@@ -303,9 +384,8 @@ fun DashboardScreen(viewModel: MainViewModel) {
                             CompanionTab.SHARE -> ShareContent(
                                 isWide = isWide,
                                 isConnected = state is ConnectionState.Connected,
-                                isUploading = isUploading,
-                                uploadProgress = uploadProgress,
-                                uploadingFileName = uploadingFileName,
+                                isUploading = activeTransfers.isNotEmpty(),
+                                pendingOffers = pendingOffers,
                                 availableApks = availableApks,
                                 transferHistory = transferHistory,
                                 receivedFromMac = receivedFromMac,
@@ -314,6 +394,8 @@ fun DashboardScreen(viewModel: MainViewModel) {
                                 onSendApk = { viewModel.sendApkItem(it) },
                                 onPickFiles = { viewModel.sendPickedFiles(it) },
                                 onResend = { viewModel.resendTransfer(it) },
+                                onRetryPending = { viewModel.retryPendingOffers() },
+                                onOpenReceived = { viewModel.openReceivedFile(it) },
                                 onOpenFolder = { viewModel.openPhoneFolder(it) },
                                 onSendText = { viewModel.sendShareText(it) },
                                 onPushClipboard = { viewModel.pushPhoneClipboardToMac() }
@@ -321,6 +403,12 @@ fun DashboardScreen(viewModel: MainViewModel) {
                             CompanionTab.SETTINGS -> SettingsContent(
                                 hasNotifAccess = hasNotifAccess,
                                 requireBiometric = requireBiometric,
+                                notificationPrefs = notificationPrefs,
+                                onUpdateNotificationPrefs = { viewModel.updateNotificationPrefs(it) },
+                                onToggleMutedPackage = { viewModel.toggleMutedPackage(it) },
+                                onSendTestNotification = { viewModel.sendTestNotification() },
+                                onOpenSystemNotifSettings = { viewModel.openSystemNotificationSettings(it) },
+                                onCopyText = { viewModel.copyTextToClipboard(it) },
                                 onToggleBiometric = { viewModel.setRequireBiometric(it) },
                                 macTelemetry = macTelemetry,
                                 recentNotifications = recentNotifications
@@ -337,7 +425,9 @@ fun DashboardScreen(viewModel: MainViewModel) {
 private fun HeaderBar(
     state: ConnectionState,
     pairedMacName: String?,
-    telemetry: BridgeMessage.Telemetry
+    telemetry: BridgeMessage.Telemetry,
+    unreadCount: Int,
+    onOpenNotifications: () -> Unit
 ) {
     val dotColor = when (state) {
         is ConnectionState.Connected -> if (state.isRemote) DexColors.Cyan else DexColors.Emerald
@@ -346,10 +436,13 @@ private fun HeaderBar(
         ConnectionState.Disconnected -> DexColors.TextMuted
     }
     val pillText = when (state) {
-        is ConnectionState.Connected -> if (state.isRemote) "ONLINE · CF" else (pairedMacName ?: "WI-FI LINK")
-        is ConnectionState.Connecting -> if (state.isRemote) "TUNNEL..." else "CONNECTING"
-        ConnectionState.Discovering -> "SCANNING"
-        is ConnectionState.Error -> "RETRYING"
+        is ConnectionState.Connected -> {
+            val rtt = state.latencyMs?.let { " ${it}ms" } ?: ""
+            if (state.isRemote) "CF$rtt" else "WI-FI$rtt"
+        }
+        is ConnectionState.Connecting -> if (state.isRemote) "CF…" else "LINK…"
+        ConnectionState.Discovering -> "SCAN…"
+        is ConnectionState.Error -> if (state.isAuthError) "RE-SCAN" else "RETRY"
         ConnectionState.Disconnected -> "OFFLINE"
     }
 
@@ -358,27 +451,59 @@ private fun HeaderBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = "GalaxDeck",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            maxLines = 1
-        )
-        Spacer(Modifier.width(8.dp))
+        Column {
+            Text(
+                text = "GalaxDeck",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1
+            )
+            if (pairedMacName != null) {
+                Text(
+                    text = pairedMacName,
+                    fontSize = 10.sp,
+                    color = DexColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             DexStatusPill(
-                text = "${telemetry.batteryPercent}% · ${telemetry.temperatureCelsius.toInt()}°C",
+                text = "${telemetry.batteryPercent}% · ${telemetry.temperatureCelsius.toInt()}°",
                 dotColor = if (telemetry.temperatureCelsius >= 42.0) DexColors.Coral else DexColors.Cyan
             )
             DexStatusPill(
                 text = pillText,
                 dotColor = dotColor,
-                modifier = Modifier.widthIn(max = 135.dp)
+                pulse = state is ConnectionState.Connected || state is ConnectionState.Connecting,
+                modifier = Modifier.widthIn(max = 120.dp)
             )
+            IconButton(
+                onClick = onOpenNotifications,
+                modifier = Modifier.size(34.dp)
+            ) {
+                BadgedBox(
+                    badge = {
+                        if (unreadCount > 0) {
+                            Badge(containerColor = DexColors.Cyan, contentColor = Color(0xFF04101E)) {
+                                Text(if (unreadCount > 9) "9+" else "$unreadCount", fontSize = 9.sp)
+                            }
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (unreadCount > 0) Icons.Default.NotificationsActive else Icons.Default.Notifications,
+                        contentDescription = "Notification Center",
+                        tint = if (unreadCount > 0) DexColors.Cyan else Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -389,12 +514,15 @@ private fun ConnectContent(
     state: ConnectionState,
     hosts: List<DiscoveredMacHost>,
     pairedMacName: String?,
+    hasSavedPairing: Boolean,
+    savedCloudflareAvailable: Boolean,
     scanStatus: String?,
     macTelemetry: BridgeMessage.MacTelemetry?,
     audioPlaybackState: AudioPlaybackState,
     audioMode: AudioStreamMode,
     hasMicPermission: Boolean,
     onScanQr: (String) -> Unit,
+    onScanError: (String) -> Unit,
     onConnect: (String, Int) -> Unit,
     onReconnect: () -> Unit,
     onDisconnect: () -> Unit,
@@ -414,41 +542,57 @@ private fun ConnectContent(
     var quickNote by remember { mutableStateOf<String?>(null) }
     val isConnected = state is ConnectionState.Connected
     val linkSummary = when (state) {
-        is ConnectionState.Connected -> if (state.isRemote) {
-            "Online · Cloudflare (${state.host})"
-        } else {
-            "Wi-Fi Linked · Cloudflare on Standby"
+        is ConnectionState.Connected -> {
+            val rtt = state.latencyMs?.let { " · ${it}ms" } ?: ""
+            if (state.isRemote) {
+                "Online · Cloudflare WSS$rtt"
+            } else {
+                "Wi-Fi Direct$rtt · CF Standby"
+            }
         }
         is ConnectionState.Connecting -> if (state.isRemote) {
-            "Connecting via Cloudflare..."
+            "Connecting via Cloudflare (try #${state.attempt})…"
         } else {
-            "Connecting on Wi-Fi..."
+            "Connecting on Wi-Fi (try #${state.attempt})…"
         }
-        ConnectionState.Discovering -> "Searching nearby Macs..."
-        is ConnectionState.Error -> "Retrying link (${state.message})"
-        ConnectionState.Disconnected -> "Not linked yet"
+        ConnectionState.Discovering -> "Searching nearby Macs…"
+        is ConnectionState.Error -> if (state.isAuthError) {
+            "Token changed — re-scan Mac QR"
+        } else {
+            "Waiting for Mac (${state.nextRetryInSec ?: 2}s retry)"
+        }
+        ConnectionState.Disconnected -> if (hasSavedPairing) {
+            "Paused · Last scan saved"
+        } else {
+            "Not linked yet"
+        }
     }
     val linkColor = when (state) {
         is ConnectionState.Connected -> if (state.isRemote) DexColors.Cyan else DexColors.Emerald
         is ConnectionState.Connecting, ConnectionState.Discovering -> DexColors.Amber
-        is ConnectionState.Error -> DexColors.Coral
+        is ConnectionState.Error -> if (state.isAuthError) DexColors.Coral else DexColors.Amber
         ConnectionState.Disconnected -> DexColors.TextMuted
     }
 
     val qrCard: @Composable (Modifier) -> Unit = { mod ->
-        DexCard(modifier = mod, highlighted = true) {
+        DexCard(modifier = mod, highlighted = true, accentColor = linkColor) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    DexSectionHeader(if (isConnected) "Mac Linked" else "Pair & Connect")
+                    DexSectionHeader(
+                        title = if (isConnected) "Mac Linked" else "Pair & Connect",
+                        accentColor = linkColor
+                    )
                     Text(
                         text = linkSummary,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
                         color = linkColor,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Spacer(Modifier.width(8.dp))
@@ -461,12 +605,12 @@ private fun ConnectContent(
                     ) {
                         Text("Disconnect", fontSize = 11.sp, color = DexColors.Coral)
                     }
-                } else if (pairedMacName != null) {
+                } else if (hasSavedPairing) {
                     OutlinedButton(
                         onClick = onReconnect,
                         modifier = Modifier.semantics { contentDescription = "Reconnect to paired Mac" },
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, DexColors.Cyan.copy(alpha = 0.6f))
+                        border = BorderStroke(1.dp, DexColors.Cyan.copy(alpha = 0.65f))
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp), tint = DexColors.Cyan)
                         Spacer(Modifier.width(4.dp))
@@ -475,7 +619,31 @@ private fun ConnectContent(
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            if (hasSavedPairing) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Cloud,
+                        contentDescription = null,
+                        tint = if (savedCloudflareAvailable) DexColors.Cyan else DexColors.TextMuted,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (savedCloudflareAvailable) {
+                            "Last scan saved · Auto-reconnect ready (Wi-Fi + CF)"
+                        } else {
+                            "Last scan saved · Auto-reconnect ready on Wi-Fi"
+                        },
+                        fontSize = 10.sp,
+                        color = DexColors.TextMuted
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
 
             Button(
                 onClick = {
@@ -487,6 +655,9 @@ private fun ConnectContent(
                         .startScan()
                         .addOnSuccessListener { barcode ->
                             barcode.rawValue?.let(onScanQr)
+                        }
+                        .addOnFailureListener { err ->
+                            onScanError("QR scanner unavailable: ${err.message ?: "try again"}")
                         }
                 },
                 modifier = Modifier
@@ -509,7 +680,7 @@ private fun ConnectContent(
 
             scanStatus?.let {
                 Spacer(Modifier.height(6.dp))
-                Text(it, fontSize = 12.sp, color = DexColors.Cyan)
+                Text(it, fontSize = 11.5.sp, color = DexColors.Cyan)
             }
         }
     }
@@ -1148,16 +1319,17 @@ private fun ShareContent(
     isWide: Boolean,
     isConnected: Boolean,
     isUploading: Boolean,
-    uploadProgress: Float?,
-    uploadingFileName: String?,
+    pendingOffers: List<PendingFileOffer>,
     availableApks: List<DiscoveredApk>,
-    transferHistory: List<TransferHistoryEntry>,
-    receivedFromMac: List<ReceivedFromMacEntry>,
+    transferHistory: List<TransferRecord>,
+    receivedFromMac: List<ReceivedFileRecord>,
     statusMessage: String?,
     onLoadApks: () -> Unit,
     onSendApk: (DiscoveredApk) -> Unit,
     onPickFiles: (List<android.net.Uri>) -> Unit,
-    onResend: (TransferHistoryEntry) -> Unit,
+    onResend: (TransferRecord) -> Unit,
+    onRetryPending: () -> Unit,
+    onOpenReceived: (ReceivedFileRecord) -> Unit,
     onOpenFolder: (String?) -> Unit,
     onSendText: (String) -> Unit,
     onPushClipboard: () -> Boolean
@@ -1304,23 +1476,39 @@ private fun ShareContent(
                 }
             }
 
-            if (isUploading) {
+            if (pendingOffers.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                uploadingFileName?.let {
-                    Text("Sending $it...", fontSize = 11.sp, color = DexColors.Cyan, maxLines = 1)
-                    Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    DexSectionHeader("Queued for Wi-Fi (${pendingOffers.size})", accentColor = DexColors.Amber)
+                    TextButton(onClick = onRetryPending) {
+                        Text("Retry Now", fontSize = 11.sp, color = DexColors.Amber)
+                    }
                 }
-                if (uploadProgress != null) {
-                    LinearProgressIndicator(
-                        progress = { uploadProgress },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = DexColors.Cyan
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = DexColors.Cyan
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    pendingOffers.forEach { queued ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(DexColors.Amber.copy(alpha = 0.09f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Cloud, contentDescription = null, tint = DexColors.Amber, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "${queued.offer.name} · ${DexNotificationManager.formatBytes(queued.offer.size.coerceAtLeast(0L))}",
+                                fontSize = 11.5.sp,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
             statusMessage?.let {
@@ -1346,7 +1534,7 @@ private fun ShareContent(
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    receivedFromMac.take(5).forEach { item ->
+                    receivedFromMac.take(6).forEach { item ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1357,24 +1545,25 @@ private fun ShareContent(
                             Icon(
                                 if (item.isDirectory) Icons.Default.FolderOpen else Icons.Default.AttachFile,
                                 contentDescription = null,
-                                tint = DexColors.Cyan,
+                                tint = DexColors.Emerald,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(item.name, fontSize = 12.sp, color = Color.White, maxLines = 1)
+                                Text(item.name, fontSize = 12.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     "${item.remotePath} · ${item.timestampLabel}",
                                     fontSize = 10.sp,
                                     color = DexColors.TextMuted,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(onClick = { onOpenFolder(item.remotePath) }) {
+                            IconButton(onClick = { onOpenReceived(item) }) {
                                 Icon(
-                                    Icons.Default.FolderOpen,
-                                    contentDescription = "Open Folder",
-                                    tint = DexColors.Cyan,
+                                    Icons.Default.OpenInNew,
+                                    contentDescription = "Open File",
+                                    tint = DexColors.Emerald,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -1481,6 +1670,8 @@ private fun ShareContent(
 private fun TrackpadContent(
     isConnected: Boolean,
     sensitivity: Float,
+    naturalScroll: Boolean,
+    onNaturalScrollChange: (Boolean) -> Unit,
     onSensitivityChange: (Float) -> Unit,
     onTrackpad: (BridgeMessage.TrackpadEvent.TrackpadAction, Float, Float, Float, Float) -> Unit,
     onSendKeyboardText: (String) -> Unit,
@@ -1489,11 +1680,10 @@ private fun TrackpadContent(
     val view = LocalView.current
     var scrollAccum by remember { mutableFloatStateOf(0f) }
     var isDragLocked by remember { mutableStateOf(false) }
-    var naturalScroll by remember { mutableStateOf(true) }
     var showKeyboard by remember { mutableStateOf(false) }
     var typedBuffer by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
-    var lastTapTimeMs by remember { mutableStateOf(0L) }
+    var lastTapTimeMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(showKeyboard) {
         if (showKeyboard) {
@@ -1820,16 +2010,36 @@ private fun TrackpadContent(
             }
         }
 
-        Spacer(Modifier.height(6.dp))
-        Slider(
-            value = sensitivity,
-            onValueChange = onSensitivityChange,
-            valueRange = 0.8f..3.2f,
-            colors = SliderDefaults.colors(
-                thumbColor = DexColors.Cyan,
-                activeTrackColor = DexColors.Cyan
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Speed",
+                fontSize = 11.sp,
+                color = DexColors.TextMuted
             )
-        )
+            Slider(
+                value = sensitivity,
+                onValueChange = onSensitivityChange,
+                valueRange = 0.8f..3.2f,
+                modifier = Modifier.weight(1f),
+                colors = SliderDefaults.colors(
+                    thumbColor = DexColors.Cyan,
+                    activeTrackColor = DexColors.Cyan
+                )
+            )
+            FilterChip(
+                selected = naturalScroll,
+                onClick = { onNaturalScrollChange(!naturalScroll) },
+                label = { Text("Natural", fontSize = 10.sp) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = DexColors.Cyan.copy(alpha = 0.2f),
+                    selectedLabelColor = DexColors.Cyan
+                )
+            )
+        }
     }
 }
 
@@ -1837,6 +2047,12 @@ private fun TrackpadContent(
 private fun SettingsContent(
     hasNotifAccess: Boolean,
     requireBiometric: Boolean,
+    notificationPrefs: NotificationSettingsState,
+    onUpdateNotificationPrefs: ((NotificationSettingsState) -> NotificationSettingsState) -> Unit,
+    onToggleMutedPackage: (String) -> Unit,
+    onSendTestNotification: () -> Unit,
+    onOpenSystemNotifSettings: (String?) -> Unit,
+    onCopyText: (String) -> Unit,
     onToggleBiometric: (Boolean) -> Unit,
     macTelemetry: BridgeMessage.MacTelemetry?,
     recentNotifications: List<BridgeMessage.NotificationEvent>
@@ -1845,11 +2061,82 @@ private fun SettingsContent(
     val activity = context as? FragmentActivity
     var bioTestStatus by remember { mutableStateOf<String?>(null) }
 
+    DexCard(highlighted = true, accentColor = DexColors.Cyan) {
+        DexSectionHeader("Notification System")
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            NotifToggleRow(
+                title = "Background Bar Actions",
+                subtitle = "Push Clip, Snap DeX & Disconnect buttons",
+                checked = notificationPrefs.showConnectionActions
+            ) { onUpdateNotificationPrefs { s -> s.copy(showConnectionActions = it) } }
+
+            NotifToggleRow(
+                title = "Transfer Progress Bars",
+                subtitle = "Live %, MB/s, ETA & cancel while sending/receiving",
+                checked = notificationPrefs.showTransferProgress
+            ) { onUpdateNotificationPrefs { s -> s.copy(showTransferProgress = it) } }
+
+            NotifToggleRow(
+                title = "Transfer Completion Alerts",
+                subtitle = "Open File, Downloads & Retry actions",
+                checked = notificationPrefs.showTransferCompleted
+            ) { onUpdateNotificationPrefs { s -> s.copy(showTransferCompleted = it) } }
+
+            NotifToggleRow(
+                title = "Clipboard & Link Alerts",
+                subtitle = "Show Copy / Open Link when Mac sends text",
+                checked = notificationPrefs.showClipboardAlerts
+            ) { onUpdateNotificationPrefs { s -> s.copy(showClipboardAlerts = it) } }
+
+            NotifToggleRow(
+                title = "Duplex Audio Bar",
+                subtitle = "Persistent controls while streaming audio/mic",
+                checked = notificationPrefs.showAudioBar
+            ) { onUpdateNotificationPrefs { s -> s.copy(showAudioBar = it) } }
+
+            NotifToggleRow(
+                title = "Cloudflare Switch Alerts",
+                subtitle = "Notify on Wi-Fi ↔ Cloudflare handoff & updates",
+                checked = notificationPrefs.showCloudflareSwitchAlerts
+            ) { onUpdateNotificationPrefs { s -> s.copy(showCloudflareSwitchAlerts = it) } }
+
+            NotifToggleRow(
+                title = "Quiet Mode",
+                subtitle = "Silence non-critical alerts (keep background bar)",
+                checked = notificationPrefs.quietMode
+            ) { onUpdateNotificationPrefs { s -> s.copy(quietMode = it) } }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onSendTestNotification,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, DexColors.Cyan.copy(alpha = 0.6f))
+            ) {
+                Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = DexColors.Cyan, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Test Alert", fontSize = 11.sp, color = DexColors.Cyan)
+            }
+            OutlinedButton(
+                onClick = { onOpenSystemNotifSettings(null) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, DexColors.Border)
+            ) {
+                Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Channels", fontSize = 11.sp, color = Color.White)
+            }
+        }
+    }
+
     DexCard {
         DexSectionHeader("System & Security")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DexTile(
-                label = if (hasNotifAccess) "Alerts: ON" else "Enable Alerts",
+                label = if (hasNotifAccess) "Mirror: ON" else "Enable Mirror",
                 icon = Icons.Default.Notifications,
                 enabled = true,
                 active = hasNotifAccess,
@@ -1923,9 +2210,10 @@ private fun SettingsContent(
 
     if (recentNotifications.isNotEmpty()) {
         DexCard {
-            DexSectionHeader("Notification History")
+            DexSectionHeader("Mirrored App History")
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 recentNotifications.take(8).forEach { item ->
+                    val isMuted = item.packageName in notificationPrefs.mutedPackages
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1939,22 +2227,60 @@ private fun SettingsContent(
                                 fontSize = 11.sp,
                                 color = Color.White,
                                 fontWeight = FontWeight.Medium,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 item.text,
                                 fontSize = 10.sp,
                                 color = DexColors.TextMuted,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         item.otpCode?.let { otp ->
-                            Spacer(Modifier.width(6.dp))
-                            DexStatusPill(text = otp, dotColor = DexColors.Emerald)
+                            Spacer(Modifier.width(4.dp))
+                            TextButton(onClick = { onCopyText(otp) }) {
+                                Text(otp, fontSize = 10.sp, color = DexColors.Emerald, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        IconButton(
+                            onClick = { onToggleMutedPackage(item.packageName) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.Default.NotificationsOff else Icons.Default.NotificationsActive,
+                                contentDescription = if (isMuted) "Unmute app" else "Mute app",
+                                tint = if (isMuted) DexColors.Coral else DexColors.TextMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NotifToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(DexColors.SurfaceElevated, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Medium)
+            Text(subtitle, fontSize = 10.sp, color = DexColors.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

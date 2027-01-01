@@ -72,6 +72,7 @@ final class BridgeViewModel {
     var isAudioTestToneActive: Bool = false
     var isRemoteTunnelActive: Bool = false
     var remoteTunnelURL: String?
+    var tunnelStatus: TunnelStatus = .stopped
     var isAccessibilityMissingForZoom: Bool = false
     var isRecordingVoiceMemo: Bool = false
     var nowPlaying: NowPlayingInfo?
@@ -81,6 +82,11 @@ final class BridgeViewModel {
     var sessionDataText: String?
     var companionDeviceName: String?
     var companionTransport: CompanionTransport?
+    var companionPeerIP: String?
+    var discoveredRoutes: [ConnectionRouteStatus] = []
+    var isProbingRoutes: Bool = false
+    var showRouteDiagnostics: Bool = false
+    let transferTracker = FileTransferTracker()
     var lastClipPreview: String?
     var lastClipDirection: String?
     var lastClipTime: Date?
@@ -107,6 +113,9 @@ final class BridgeViewModel {
     private let screenshotOverlay = ScreenshotOverlayController()
     private let sidebarController = DeXSidebarController()
     private let scrollZoomService = DeXScrollZoomService()
+    private let qrPairingController = QRPairingWindowController()
+    private var lastScrcpyLaunchAt: Date?
+    private var rapidCrashStreak = 0
     private var waitTask: Task<Void, Never>?
     private var telemetryTask: Task<Void, Never>?
     private var sidebarSyncTask: Task<Void, Never>?
@@ -159,6 +168,9 @@ final class BridgeViewModel {
             self.config = SessionConfig()
         }
         self.config.launchAtLogin = LoginItemService.isEnabled
+        if let savedPeer = self.config.lastKnownPhoneIP, !savedPeer.isEmpty {
+            self.companionPeerIP = savedPeer
+        }
         if self.config.dropFolderSync {
             startDropFolderWatcher()
         }
@@ -166,6 +178,7 @@ final class BridgeViewModel {
         startClipboardMonitor()
         registerHotKeys()
         startCompanionServer()
+        Task { await notificationBridge.requestPermissionIfNeeded() }
         if self.config.autoStartRemoteTunnel {
             startRemoteTunnel()
         }
@@ -238,14 +251,84 @@ final class BridgeViewModel {
 
     func refreshEnvironment() async {
         detectedGatewayIP = await adbService.detectHotspotGatewayIP()
-        if let adb = resolvedAdbPath,
-           let devices = try? await adbService.listDevices(adbBinary: adb) {
-            connectedDevices = devices
-            if let serial = activeSerial {
-                telemetry = await adbService.fetchBatteryTelemetry(adbBinary: adb, serial: serial)
-            } else {
-                telemetry = nil
+        if let adb = resolvedAdbPath {
+            if let devices = try? await adbService.listDevices(adbBinary: adb) {
+                connectedDevices = devices
+                if let serial = activeSerial {
+                    telemetry = await adbService.fetchBatteryTelemetry(adbBinary: adb, serial: serial)
+                } else {
+                    telemetry = nil
+                }
             }
+        }
+        refreshPairingQR()
+    }
+
+    func discoverBestConnectionRoutes(connectToBest: Bool = false) async {
+        guard !isProbingRoutes else { return }
+        isProbingRoutes = true
+        defer { isProbingRoutes = false }
+
+        detectedGatewayIP = await adbService.detectHotspotGatewayIP()
+        if let adb = resolvedAdbPath {
+            if let devices = try? await adbService.listDevices(adbBinary: adb) {
+                connectedDevices = devices
+            }
+        }
+
+        let routes = await ConnectionRoutePlanner.discoverAndRank(
+            adbService: adbService,
+            adbBinary: resolvedAdbPath,
+            config: config,
+            activeSerial: activeSerial,
+            companionPeerIP: companionPeerIP,
+            detectedGatewayIP: detectedGatewayIP,
+            connectedDevices: connectedDevices
+        )
+        discoveredRoutes = routes
+
+        if connectToBest, let best = routes.first(where: { $0.state == .ready || $0.state == .active }) {
+            if best.kind == .usb {
+                launchOverUSBIfConnected()
+            } else {
+                await connectToRoute(best)
+            }
+        } else if connectToBest {
+            if let refused = routes.first(where: { $0.state == .refused }) {
+                showFeedback("\(refused.ip) alive but wireless ADB off — plug USB once")
+            } else {
+                showFeedback("No reachable ADB routes yet — check Wi-Fi or USB")
+            }
+        }
+    }
+
+    func connectToRoute(_ route: ConnectionRouteStatus) async {
+        guard let adb = resolvedAdbPath, let scrcpy = resolvedScrcpyPath else {
+            showFeedback("adb or scrcpy not found")
+            return
+        }
+        if route.kind == .usb {
+            launchOverUSBIfConnected()
+            return
+        }
+        if status.isBusy {
+            stopSession()
+        }
+        userInitiatedStop = false
+        showFeedback("Connecting via \(route.kind.rawValue) (\(route.endpoint))…")
+        let connectRes = try? await adbService.connect(adbBinary: adb, ip: route.ip, port: route.port)
+        appendLog(.info, connectRes?.output.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Connecting \(route.endpoint)")
+        let devices = (try? await adbService.listDevices(adbBinary: adb)) ?? []
+        connectedDevices = devices
+        let serial = "\(route.ip):\(route.port)"
+        if devices.contains(where: { $0.serial == serial && $0.isReady }) {
+            if config.displayMode == .virtualDesktop {
+                await adbService.prepareCleanDexSession(adbBinary: adb, serial: serial)
+            }
+            onWirelessConnected(ip: route.ip, adbBinary: adb, serial: serial)
+            startScrcpy(scrcpyBinary: scrcpy, serial: serial)
+        } else {
+            showFeedback("Could not connect to \(route.endpoint)")
         }
     }
 
@@ -954,8 +1037,19 @@ final class BridgeViewModel {
     }
 
     func sendFiles(_ urls: [URL], remoteDir: String? = nil) async {
+        let targetDir = remoteDir ?? (showFiles ? currentRemotePath : "/sdcard/Download")
+        let hasAPKs = urls.contains { $0.pathExtension.lowercased() == "apk" }
+        // Prefer direct BinaryDrop over Wi-Fi when Companion is linked (byte-level progress bars,
+        // Android MediaStore integration, Open File notification, zero ADB stalls!).
+        if !hasAPKs,
+           targetDir == "/sdcard/Download",
+           companionDeviceName != nil,
+           companionTransport == .wifi {
+            await sendFilesViaCompanion(urls)
+            return
+        }
+
         guard let adb = resolvedAdbPath, let serial = activeSerial else {
-            // No ADB (no cable / DeX not running): fall back to the companion app over Wi-Fi.
             if companionDeviceName != nil {
                 await sendFilesViaCompanion(urls)
             } else {
@@ -963,24 +1057,44 @@ final class BridgeViewModel {
             }
             return
         }
-        let targetDir = remoteDir ?? (showFiles ? currentRemotePath : "/sdcard/Download")
+
         var sentCount = 0
         var installedCount = 0
         for url in urls {
+            let transferId = "adb-\(UUID().uuidString)"
+            let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
+            let isAPK = url.pathExtension.lowercased() == "apk"
+            transferTracker.begin(
+                id: transferId,
+                fileName: url.lastPathComponent,
+                direction: .upload,
+                transport: isAPK ? "ADB Install" : "ADB",
+                totalBytes: size,
+                localURL: url
+            )
+
             do {
-                if url.pathExtension.lowercased() == "apk" {
+                if isAPK {
                     showFeedback("Installing \(url.lastPathComponent)...")
                     let res = try await adbService.installAPK(adbBinary: adb, serial: serial, apkURL: url)
                     if res.exitCode == 0 {
                         installedCount += 1
+                        transferTracker.complete(id: transferId)
                         appendLog(.success, "Installed APK: \(url.lastPathComponent)")
+                        await notificationBridge.postMacNotification(
+                            title: "APK Installed",
+                            body: url.lastPathComponent,
+                            identifier: "galaxdeck-tx-\(transferId)"
+                        )
                     } else {
+                        transferTracker.fail(id: transferId, error: res.output.trimmingCharacters(in: .whitespacesAndNewlines))
                         appendLog(.error, "APK install failed: \(res.output)")
                     }
                 } else {
                     let res = try await adbService.pushFile(adbBinary: adb, serial: serial, localURL: url, remoteDir: targetDir)
                     if res.exitCode == 0 {
                         sentCount += 1
+                        transferTracker.complete(id: transferId)
                         var isDir: ObjCBool = false
                         FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
                         let cleanDir = targetDir.hasSuffix("/") ? String(targetDir.dropLast()) : targetDir
@@ -991,34 +1105,25 @@ final class BridgeViewModel {
                             isDirectory: isDir.boolValue
                         )
                         appendLog(.success, "Sent \(url.lastPathComponent) → \(targetDir)/")
+                        await notificationBridge.postMacNotification(
+                            title: "Sent to Samsung Galaxy",
+                            body: "\(url.lastPathComponent) → \(targetDir)/",
+                            identifier: "galaxdeck-tx-\(transferId)"
+                        )
                     } else {
+                        transferTracker.fail(id: transferId, error: res.output.trimmingCharacters(in: .whitespacesAndNewlines))
                         appendLog(.error, "Failed to send \(url.lastPathComponent): \(res.output)")
                     }
                 }
             } catch {
+                transferTracker.fail(id: transferId, error: error.localizedDescription)
                 appendLog(.error, error.localizedDescription)
             }
         }
         if installedCount > 0 {
-            let msg = "Installed \(installedCount) APK\(installedCount == 1 ? "" : "s") on Samsung Galaxy"
-            showFeedback(msg)
-            Task {
-                await notificationBridge.postMacNotification(
-                    title: "GalaxDeck",
-                    body: msg,
-                    identifier: "galaxdeck-apk-\(UUID().uuidString)"
-                )
-            }
+            showFeedback("Installed \(installedCount) APK\(installedCount == 1 ? "" : "s") on Samsung Galaxy")
         } else if sentCount > 0 {
-            let msg = "Sent \(sentCount) file\(sentCount == 1 ? "" : "s") → Phone \(targetDir)/"
-            showFeedback(msg)
-            Task {
-                await notificationBridge.postMacNotification(
-                    title: "File Sent to Samsung Galaxy",
-                    body: "Saved in \(targetDir)/ (My Files → Downloads)",
-                    identifier: "galaxdeck-send-\(UUID().uuidString)"
-                )
-            }
+            showFeedback("Sent \(sentCount) file\(sentCount == 1 ? "" : "s") → Phone \(targetDir)/")
             if showFiles {
                 await loadRemoteFiles(path: currentRemotePath)
             }
@@ -1026,28 +1131,29 @@ final class BridgeViewModel {
     }
 
     /// Mac -> phone without ADB: announce each file over the companion WebSocket; the phone
-    /// pulls it from BinaryDropServer and saves it to Download/GalaxDeck.
+    /// pulls it from BinaryDropServer and saves it to Download/GalaxDeck with live progress!
     func sendFilesViaCompanion(_ urls: [URL]) async {
         guard let dropServer = binaryDropServer, companionDeviceName != nil else {
             showFeedback("Companion app not connected")
             return
         }
+        let batchId = UUID().uuidString
         var offered = 0
-        for url in urls {
+        for (index, url) in urls.enumerated() {
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
 
             var fileURL = url
             var deleteAfter = false
             if isDir.boolValue {
-                // Folders travel as a zip.
                 let zipURL = FileManager.default.temporaryDirectory
                     .appendingPathComponent("GalaxDeck-\(UUID().uuidString.prefix(8))", isDirectory: true)
                 try? FileManager.default.createDirectory(at: zipURL, withIntermediateDirectories: true)
                 let dest = zipURL.appendingPathComponent("\(url.lastPathComponent).zip")
                 let res = try? await ProcessRunner.run(
                     executable: "/usr/bin/ditto",
-                    arguments: ["-c", "-k", "--sequesterRsrc", "--keepParent", url.path, dest.path]
+                    arguments: ["-c", "-k", "--sequesterRsrc", "--keepParent", url.path, dest.path],
+                    timeoutSeconds: 120
                 )
                 guard res?.exitCode == 0 else {
                     appendLog(.error, "Could not zip folder \(url.lastPathComponent)")
@@ -1061,13 +1167,40 @@ final class BridgeViewModel {
             let mime = UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
             let offerId = dropServer.registerOffer(url: fileURL, deleteAfterTransfer: deleteAfter)
             pendingCompanionOffers[offerId] = fileURL.lastPathComponent
-            companionServer.sendFileOffer(offerId: offerId, name: fileURL.lastPathComponent, size: size, mimeType: mime)
-            appendLog(.info, "Offered \(fileURL.lastPathComponent) (\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))) to phone over Wi-Fi")
+            transferTracker.begin(
+                id: offerId,
+                fileName: fileURL.lastPathComponent,
+                direction: .upload,
+                transport: companionTransport == .tunnel ? "Queued (Wi-Fi)" : "Wi-Fi",
+                totalBytes: size,
+                localURL: fileURL,
+                onCancel: { [weak dropServer] in
+                    dropServer?.cancelTransfer(id: offerId)
+                }
+            )
+            companionServer.sendFileOffer(
+                offerId: offerId,
+                name: fileURL.lastPathComponent,
+                size: size,
+                mimeType: mime,
+                batchId: batchId,
+                batchIndex: index + 1,
+                batchCount: urls.count
+            )
+            appendLog(.info, "Offered \(fileURL.lastPathComponent) (\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))) to phone")
             offered += 1
         }
         if offered > 0 {
-            showFeedback("Sending \(offered) file\(offered == 1 ? "" : "s") over Wi-Fi...")
+            let note = companionTransport == .tunnel
+                ? "Queued \(offered) file\(offered == 1 ? "" : "s") — downloads when phone joins Wi-Fi"
+                : "Sending \(offered) file\(offered == 1 ? "" : "s") over Wi-Fi..."
+            showFeedback(note)
         }
+    }
+
+    func cancelTransfer(id: String) {
+        binaryDropServer?.cancelTransfer(id: id)
+        transferTracker.cancel(id: id)
     }
 
     func pickAndSendFiles(remoteDir: String = "/sdcard/Download") {
@@ -1447,7 +1580,13 @@ final class BridgeViewModel {
             return
         }
         Task {
-            let script = "mount volume \"http://127.0.0.1:\(WebDAVServerService.port)\" as user name \"\(WebDAVServerService.username)\" with password \"\(pass)\""
+            let escapedPass = pass
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            let escapedUser = WebDAVServerService.username
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            let script = "mount volume \"http://127.0.0.1:\(WebDAVServerService.port)\" as user name \"\(escapedUser)\" with password \"\(escapedPass)\""
             let res = try? await ProcessRunner.run(executable: "/usr/bin/osascript", arguments: ["-e", script])
             if res?.exitCode == 0 {
                 showFeedback("Mounted Samsung Galaxy in Finder")
@@ -1613,39 +1752,66 @@ final class BridgeViewModel {
                     await adbService.disconnect(adbBinary: adbBinary, serial: stale.serial)
                 }
 
-                let ts = self.config.tailscaleIP.trimmingCharacters(in: .whitespacesAndNewlines)
-                let candidates = [targetIP, ts].filter { !$0.isEmpty }
+                // Smart multi-path discovery: rank USB, Companion Peer IP, Hotspot Gateway,
+                // Manual IP, mDNS Wireless Debugging, Last Known IP, and Tailscale concurrently.
+                let ranked = await ConnectionRoutePlanner.discoverAndRank(
+                    adbService: adbService,
+                    adbBinary: adbBinary,
+                    config: config,
+                    activeSerial: activeSerial,
+                    companionPeerIP: companionPeerIP,
+                    detectedGatewayIP: detectedGatewayIP,
+                    connectedDevices: devices
+                )
+                discoveredRoutes = ranked
+
                 var targetRefused = false
-                for ip in candidates {
-                    let connectRes = try await adbService.connect(adbBinary: adbBinary, ip: ip, port: config.port)
+                let openRoutes = ranked.filter { $0.kind != .usb && $0.state == .ready }
+                for route in openRoutes {
+                    let connectRes = try await adbService.connect(adbBinary: adbBinary, ip: route.ip, port: route.port)
                     let output = connectRes.output.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !output.isEmpty, attempt == 1 || output.contains("connected") {
-                        appendLog(.info, output)
+                        appendLog(.info, "[\(route.kind.rawValue)] \(output)")
                     }
-                    if ip == targetIP, output.localizedCaseInsensitiveContains("refused") {
+                    if output.localizedCaseInsensitiveContains("refused") {
                         targetRefused = true
                     }
+                    let checkDevices = (try? await adbService.listDevices(adbBinary: adbBinary)) ?? []
+                    connectedDevices = checkDevices
+                    if checkDevices.contains(where: { $0.serial == "\(route.ip):\(route.port)" && $0.isReady }) {
+                        break
+                    }
+                }
+
+                if openRoutes.isEmpty && ranked.contains(where: { $0.state == .refused }) {
+                    targetRefused = true
                 }
 
                 let updatedDevices = try await adbService.listDevices(adbBinary: adbBinary)
                 connectedDevices = updatedDevices
 
                 if let readyWireless = updatedDevices.first(where: { $0.isReady && $0.isWireless }) {
+                    let connectedIP = readyWireless.serial.split(separator: ":").first.map(String.init) ?? targetIP
                     if config.displayMode == .virtualDesktop && startAppPackage == nil {
                         await adbService.prepareCleanDexSession(adbBinary: adbBinary, serial: readyWireless.serial)
                     }
-                    onWirelessConnected(ip: targetIP, adbBinary: adbBinary, serial: readyWireless.serial)
+                    onWirelessConnected(ip: connectedIP, adbBinary: adbBinary, serial: readyWireless.serial)
                     startScrcpy(scrcpyBinary: scrcpyBinary, serial: readyWireless.serial, startAppPackage: startAppPackage)
                     return
+                }
+
+                if attempt == 3 && updatedDevices.isEmpty {
+                    await adbService.ensureServerStarted(adbBinary: adbBinary)
                 }
 
                 // "Connection refused" = phone answers on the network but adbd is not in TCP
                 // mode (typically after a phone restart). Only USB can turn it back on.
                 refusedStreak = targetRefused ? refusedStreak + 1 : 0
                 if refusedStreak >= 2 {
-                    appendLog(.warning, "\(targetIP) refuses ADB on port \(config.port): wireless ADB is off (phone restarted?).")
-                    guard await promptForUSBRecovery(ip: targetIP), !Task.isCancelled else {
-                        dismissedUSBPromptGateway = detectedGatewayIP ?? targetIP
+                    let refusedIP = ranked.first(where: { $0.state == .refused })?.ip ?? targetIP
+                    appendLog(.warning, "\(refusedIP) refuses ADB on port \(ConnectionRoutePlanner.clampPort(config.port)): wireless ADB is off (phone restarted?).")
+                    guard await promptForUSBRecovery(ip: refusedIP), !Task.isCancelled else {
+                        dismissedUSBPromptGateway = detectedGatewayIP ?? refusedIP
                         let msg = "Wireless ADB is off on the phone. Plug USB, then Connect again."
                         appendLog(.warning, msg)
                         status = .error(msg)
@@ -1830,6 +1996,7 @@ final class BridgeViewModel {
     ) {
         let sessionID = UUID()
         mainSessionID = sessionID
+        lastScrcpyLaunchAt = Date()
         status = .launchingScrcpy(serial: serial)
         var recordURL: URL?
         if config.recordSession {
@@ -1885,6 +2052,7 @@ final class BridgeViewModel {
                         self.isAccessibilityMissingForZoom = false
 
                         if self.userInitiatedStop || code == 0 || code == 15 {
+                            self.rapidCrashStreak = 0
                             self.appendLog(.info, "scrcpy exited cleanly (code \(code)).")
                             self.status = .idle
                             if let adb = self.resolvedAdbPath {
@@ -1893,9 +2061,19 @@ final class BridgeViewModel {
                                 }
                             }
                         } else if self.config.autoReconnect {
-                            self.appendLog(.warning, "Connection dropped (code \(code)). Auto-reconnecting...")
+                            let ranBriefly = self.lastScrcpyLaunchAt.map { Date().timeIntervalSince($0) < 4.0 } ?? false
+                            self.rapidCrashStreak = ranBriefly ? (self.rapidCrashStreak + 1) : 0
+                            if self.rapidCrashStreak >= 3 {
+                                self.rapidCrashStreak = 0
+                                let msg = "scrcpy crashed 3 times quickly (code \(code)). Check Logs or Display settings."
+                                self.appendLog(.error, msg)
+                                self.status = .error(msg)
+                                return
+                            }
+                            let waitSec = min(6, 1 + self.rapidCrashStreak * 2)
+                            self.appendLog(.warning, "Connection dropped (code \(code)). Auto-reconnecting in \(waitSec)s...")
                             self.status = .idle
-                            try? await Task.sleep(for: .seconds(2))
+                            try? await Task.sleep(for: .seconds(waitSec))
                             if !self.userInitiatedStop {
                                 self.connectAndLaunch(startAppPackage: startAppPackage)
                             }
@@ -2041,11 +2219,19 @@ final class BridgeViewModel {
     func refreshPairingQR() {
         if let uri = companionServer.buildPairingURI(tunnelURL: remoteTunnelURL) {
             pairingURI = uri
-            pairingQRImage = QRCodeHelper.generateQRImage(from: uri, size: 170)
+            pairingQRImage = QRCodeHelper.generateQRImage(from: uri, size: 512)
         } else {
             pairingURI = nil
             pairingQRImage = nil
         }
+    }
+
+    func openLargePairingQR() {
+        qrPairingController.show(viewModel: self)
+    }
+
+    func setLargeQRSize(expanded: Bool) {
+        qrPairingController.setExpanded(expanded)
     }
 
     func toggleRemoteTunnel() {
@@ -2053,6 +2239,7 @@ final class BridgeViewModel {
             config.autoStartRemoteTunnel = false
             remoteTunnelService.stop()
             isRemoteTunnelActive = false
+            tunnelStatus = .stopped
             remoteTunnelURL = nil
             refreshPairingQR()
             appendLog(.info, "Remote cloudflared tunnel stopped.")
@@ -2064,21 +2251,32 @@ final class BridgeViewModel {
     }
 
     private func startRemoteTunnel() {
+        let token = config.cloudflareToken.isEmpty ? nil : config.cloudflareToken
+        let namedURL = config.cloudflareNamedURL.isEmpty ? nil : config.cloudflareNamedURL
         let started = remoteTunnelService.start(
+            namedToken: token,
+            namedURL: namedURL,
             onURL: { [weak self] wss in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.remoteTunnelURL = wss
                     self.isRemoteTunnelActive = true
                     self.refreshPairingQR()
+                    self.companionServer.sendTunnelUpdate(tunnelURL: wss)
                     self.appendLog(.success, "Remote tunnel ready: \(wss)")
-                    self.showFeedback("Cloudflare link ready — scan QR")
+                    self.showFeedback("Cloudflare link ready")
+                }
+            },
+            onStatus: { [weak self] status in
+                Task { @MainActor [weak self] in
+                    self?.tunnelStatus = status
                 }
             },
             onStopped: { [weak self] message in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.isRemoteTunnelActive = false
+                    self.tunnelStatus = .stopped
                     self.remoteTunnelURL = nil
                     self.refreshPairingQR()
                     self.appendLog(.warning, message)
@@ -2088,7 +2286,7 @@ final class BridgeViewModel {
         )
         if started {
             isRemoteTunnelActive = true
-            appendLog(.info, "Starting cloudflared remote link...")
+            appendLog(.info, token != nil ? "Starting permanent Cloudflare tunnel..." : "Starting cloudflared remote link...")
             showFeedback("Starting Cloudflare link...")
         }
     }
@@ -2202,6 +2400,10 @@ final class BridgeViewModel {
         }
         notificationDelegate.configure()
 
+        let tunnelSvc = self.remoteTunnelService
+        companionServer.currentTunnelURLProvider = {
+            tunnelSvc.publicWSSURL
+        }
         companionServer.onEvent = { [weak self] event in
             Task { @MainActor [weak self] in
                 self?.handleCompanionEvent(event)
@@ -2212,9 +2414,32 @@ final class BridgeViewModel {
         let dropServer = BinaryDropServer { [companionServer] in
             companionServer.pairingToken
         }
-        dropServer.onFileReceived = { [weak self] url in
+        dropServer.onTransferProgress = { [weak self] update in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                let mappedState: MacTransferState = if let err = update.error {
+                    err == "Cancelled" ? .cancelled : .failed
+                } else if update.isComplete {
+                    .completed
+                } else {
+                    .active
+                }
+                self.transferTracker.update(
+                    id: update.transferId,
+                    fileName: update.fileName,
+                    direction: update.direction,
+                    transport: "Wi-Fi",
+                    bytesDone: update.bytesDone,
+                    totalBytes: update.totalBytes,
+                    state: mappedState,
+                    error: update.error
+                )
+            }
+        }
+        dropServer.onFileReceived = { [weak self] transferId, url, sizeBytes in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.transferTracker.complete(id: transferId, fileName: url.lastPathComponent, localURL: url)
                 let item = ReceivedPhoneFile(
                     name: url.lastPathComponent,
                     url: url,
@@ -2222,7 +2447,8 @@ final class BridgeViewModel {
                     timestamp: Date()
                 )
                 self.receivedFromPhone = Array(([item] + self.receivedFromPhone).prefix(10))
-                self.appendLog(.success, "Received from Samsung Galaxy → ~/Downloads/\(url.lastPathComponent)")
+                let sizeLabel = ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+                self.appendLog(.success, "Received from Samsung Galaxy → ~/Downloads/\(url.lastPathComponent) (\(sizeLabel))")
                 self.showFeedback("Received \(url.lastPathComponent)")
                 if let img = NSImage(contentsOf: url) {
                     if self.config.imageClipboardSync {
@@ -2232,13 +2458,12 @@ final class BridgeViewModel {
                         self.appendLog(.info, "Copied received image to Mac clipboard")
                     }
                     self.screenshotOverlay.show(image: img, fileURL: url)
-                } else {
-                    await self.notificationBridge.postMacNotification(
-                        title: "Received from Samsung Galaxy",
-                        body: url.lastPathComponent,
-                        identifier: "binary-drop-\(UUID().uuidString)"
-                    )
                 }
+                await self.notificationBridge.postMacNotification(
+                    title: "Received from Samsung Galaxy",
+                    body: "\(url.lastPathComponent) (\(sizeLabel)) → ~/Downloads",
+                    identifier: "galaxdeck-tx-\(transferId)"
+                )
             }
         }
         dropServer.onError = { [weak self] err in
@@ -2251,11 +2476,23 @@ final class BridgeViewModel {
                 guard let self else { return }
                 let name = self.pendingCompanionOffers.removeValue(forKey: offerId) ?? "file"
                 if success {
+                    self.transferTracker.complete(id: offerId, fileName: name)
                     self.appendLog(.success, "Phone received \(name) (Download/GalaxDeck)")
                     self.showFeedback("Sent \(name) to phone")
+                    await self.notificationBridge.postMacNotification(
+                        title: "Sent to Samsung Galaxy",
+                        body: "\(name) → Download/GalaxDeck",
+                        identifier: "galaxdeck-tx-\(offerId)"
+                    )
                 } else {
+                    self.transferTracker.fail(id: offerId, error: "Transfer interrupted")
                     self.appendLog(.error, "Transfer of \(name) to phone failed")
                     self.showFeedback("Transfer of \(name) failed")
+                    await self.notificationBridge.postMacNotification(
+                        title: "Transfer Failed",
+                        body: "Could not finish sending \(name)",
+                        identifier: "galaxdeck-tx-\(offerId)"
+                    )
                 }
             }
         }
@@ -2325,10 +2562,17 @@ final class BridgeViewModel {
 
     private func handleCompanionEvent(_ event: CompanionIncomingEvent) {
         switch event {
-        case .connected(let deviceName, let model, let transport):
-            companionDeviceName = "\(model) (\(deviceName))"
+        case .connected(let deviceName, let model, let transport, let peerIP):
+            let cleanModel = model
+                .replacingOccurrences(of: "samsung ", with: "", options: .caseInsensitive)
+                .trimmingCharacters(in: .whitespaces)
+            companionDeviceName = cleanModel.isEmpty ? deviceName : cleanModel
             companionTransport = transport
-            appendLog(.success, "Companion connected via \(transport.rawValue): \(model)")
+            if let peerIP, !peerIP.isEmpty {
+                companionPeerIP = peerIP
+                config.lastKnownPhoneIP = peerIP
+            }
+            appendLog(.success, "Companion connected via \(transport.rawValue): \(model)\(peerIP.map { " (\($0))" } ?? "")")
             showFeedback("Phone linked via \(transport.rawValue)")
             startCompanionTelemetryLoop()
             if isMacAudioToPhoneActive {
@@ -2339,9 +2583,59 @@ final class BridgeViewModel {
             companionTransport = nil
             companionTelemetryTask?.cancel()
             companionTelemetryTask = nil
-            appendLog(.info, "Phone Companion disconnected")
+            appendLog(.info, "Phone Companion disconnected (waiting for auto-reconnect)")
         case .rejected(let reason):
             appendLog(.warning, "Companion rejected: \(reason)")
+        case .networkIPChanged(let localIP):
+            refreshPairingQR()
+            if let localIP {
+                appendLog(.info, "Mac network IP updated → \(localIP)")
+                // Clear stale peer IP from a different subnet when disconnected
+                if companionDeviceName == nil, let peer = companionPeerIP {
+                    let macPrefix = localIP.split(separator: ".").prefix(3).joined(separator: ".")
+                    let peerPrefix = peer.split(separator: ".").prefix(3).joined(separator: ".")
+                    if macPrefix != peerPrefix {
+                        companionPeerIP = nil
+                    }
+                }
+            }
+        case .transferProgress(let id, let fileName, let direction, let bytesDone, let totalBytes, let speedBps, let state, let error):
+            // Flip direction from Mac's perspective: phone's "upload" is Mac's "download"
+            let macDir: MacTransferDirection = (direction == "upload") ? .download : .upload
+            let macState: MacTransferState = switch state {
+            case "done": .completed
+            case "failed": .failed
+            case "cancelled": .cancelled
+            case "waiting_wifi": .waitingWifi
+            default: .active
+            }
+            transferTracker.update(
+                id: id,
+                fileName: fileName,
+                direction: macDir,
+                transport: companionTransport == .tunnel ? "Cloudflare" : "Wi-Fi",
+                bytesDone: bytesDone,
+                totalBytes: totalBytes,
+                speedBps: speedBps,
+                state: macState,
+                error: error
+            )
+        case .fileOfferAck(let offerId, let status, let savedPath, let error):
+            switch status {
+            case "waiting_wifi":
+                transferTracker.fail(id: offerId, error: error ?? "Waiting for Wi-Fi on phone", waitingWifi: true)
+            case "completed":
+                transferTracker.complete(id: offerId)
+                if let savedPath {
+                    appendLog(.success, "Phone saved file → \(savedPath)")
+                }
+            case "cancelled":
+                transferTracker.cancel(id: offerId)
+            case "failed":
+                transferTracker.fail(id: offerId, error: error ?? "Phone failed to download")
+            default:
+                break
+            }
         case .telemetry(let battery, let charging, let tempC):
             telemetry = PhoneTelemetry(batteryLevel: battery, isCharging: charging, temperatureC: tempC)
         case .notification(let appName, let title, let text, let otpCode, let key):
@@ -2363,7 +2657,10 @@ final class BridgeViewModel {
                 }
             }
         case .sharePayload(let kind, let content, _):
-            if kind == "URL", let url = URL(string: content) {
+            if kind == "URL",
+               let url = URL(string: content.trimmingCharacters(in: .whitespacesAndNewlines)),
+               let scheme = url.scheme?.lowercased(),
+               scheme == "http" || scheme == "https" {
                 NSWorkspace.shared.open(url)
                 appendLog(.info, "Opened link from phone: \(content)")
                 showFeedback("Opened link from phone")
@@ -2431,18 +2728,23 @@ final class BridgeViewModel {
                     }
                 }
             case "LAUNCH_MAC_APP":
-                if let appName = argument, !appName.isEmpty {
+                if let rawApp = argument?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !rawApp.isEmpty,
+                   !rawApp.hasPrefix("-") {
                     Task {
-                        let res = try? await ProcessRunner.run(executable: "/usr/bin/open", arguments: ["-a", appName])
+                        let res = try? await ProcessRunner.run(executable: "/usr/bin/open", arguments: ["-a", rawApp])
                         if res?.exitCode == 0 {
-                            self.showFeedback("Launched \(appName)")
+                            self.showFeedback("Launched \(rawApp)")
                         } else {
-                            self.appendLog(.warning, "Could not launch \(appName)")
+                            self.appendLog(.warning, "Could not launch \(rawApp)")
                         }
                     }
                 }
             case "OPEN_MAC_URL":
-                if let raw = argument, let url = URL(string: raw) {
+                if let raw = argument?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   let url = URL(string: raw),
+                   let scheme = url.scheme?.lowercased(),
+                   scheme == "http" || scheme == "https" {
                     NSWorkspace.shared.open(url)
                     showFeedback("Opened URL on Mac")
                 }
@@ -2479,7 +2781,7 @@ final class BridgeViewModel {
                 guard let self, self.companionDeviceName != nil else { return }
                 let snap = SystemMonitorService.readMacTelemetry()
                 self.companionServer.sendMacTelemetry(snap)
-                try? await Task.sleep(for: .seconds(10))
+                try? await Task.sleep(for: .seconds(15))
             }
         }
     }
@@ -2591,7 +2893,7 @@ final class BridgeViewModel {
         clipboardTask?.cancel()
         clipboardTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(4))
                 guard let self,
                       self.activeSerial != nil || self.companionDeviceName != nil else { continue }
                 let count = NSPasteboard.general.changeCount
@@ -2747,6 +3049,14 @@ private final class NotificationActionDelegate: NSObject, UNUserNotificationCent
         let center = UNUserNotificationCenter.current()
         center.setNotificationCategories([category])
         center.delegate = self
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .list])
     }
 
     func userNotificationCenter(

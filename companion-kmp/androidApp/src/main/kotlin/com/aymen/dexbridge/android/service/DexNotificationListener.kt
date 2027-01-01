@@ -7,6 +7,9 @@ import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.aymen.dexbridge.android.GalaxDeckCompanionApp
+import com.aymen.dexbridge.android.notification.AppNotificationCategory
+import com.aymen.dexbridge.android.notification.AppNotificationItem
+import com.aymen.dexbridge.android.notification.AppNotificationSeverity
 import com.aymen.dexbridge.shared.protocol.BridgeMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +26,9 @@ class DexNotificationListener : NotificationListenerService() {
     companion object {
         private val _recentNotifications = MutableStateFlow<List<BridgeMessage.NotificationEvent>>(emptyList())
         val recentNotifications: StateFlow<List<BridgeMessage.NotificationEvent>> = _recentNotifications.asStateFlow()
+
+        private val _mirroredCount = MutableStateFlow(0)
+        val mirroredCount: StateFlow<Int> = _mirroredCount.asStateFlow()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -43,10 +49,14 @@ class DexNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
         if (sbn.packageName == packageName || sbn.isOngoing) return
+        val app = application as GalaxDeckCompanionApp
+        if (app.notificationPreferences.isPackageMuted(sbn.packageName)) return
 
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val text = if (bigText.length > rawText.length) bigText else rawText
         if (title.isBlank() && text.isBlank()) return
 
         val appLabel = runCatching {
@@ -55,7 +65,7 @@ class DexNotificationListener : NotificationListenerService() {
         }.getOrDefault(sbn.packageName)
 
         if (sbn.notification.category == Notification.CATEGORY_TRANSPORT) {
-            (application as GalaxDeckCompanionApp).bridgeClient.send(
+            app.bridgeClient.send(
                 BridgeMessage.NowPlaying(
                     title = title,
                     artist = text,
@@ -71,6 +81,7 @@ class DexNotificationListener : NotificationListenerService() {
             replyActions[sbn.key] = replyAction
         }
 
+        val otp = extractOtp("$title $text")
         val event = BridgeMessage.NotificationEvent(
             key = sbn.key,
             packageName = sbn.packageName,
@@ -78,16 +89,44 @@ class DexNotificationListener : NotificationListenerService() {
             title = title,
             text = text,
             canReply = replyAction != null,
-            otpCode = extractOtp("$title $text"),
+            otpCode = otp,
             timestampMs = sbn.postTime
         )
 
-        _recentNotifications.value = (listOf(event) + _recentNotifications.value).take(25)
-        (application as GalaxDeckCompanionApp).bridgeClient.send(event)
+        _recentNotifications.value = (listOf(event) + _recentNotifications.value.filterNot { it.key == event.key }).take(30)
+        val sent = app.bridgeClient.send(event)
+        if (sent) {
+            _mirroredCount.value += 1
+        }
+        app.notificationCenterStore.post(
+            AppNotificationItem(
+                id = "mir-${sbn.key}-${sbn.postTime}",
+                category = AppNotificationCategory.MIRROR,
+                severity = if (otp != null) AppNotificationSeverity.SUCCESS else AppNotificationSeverity.INFO,
+                title = if (title.isNotBlank()) "$appLabel · $title" else appLabel,
+                body = text.take(200),
+                timestampMs = sbn.postTime,
+                isRead = true,
+                otpCode = otp,
+                packageName = sbn.packageName
+            )
+        )
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        sbn?.let { replyActions.remove(it.key) }
+        sbn ?: return
+        replyActions.remove(sbn.key)
+        if (sbn.notification.category == Notification.CATEGORY_TRANSPORT) {
+            val app = application as? GalaxDeckCompanionApp ?: return
+            app.bridgeClient.send(
+                BridgeMessage.NowPlaying(
+                    title = "",
+                    artist = "",
+                    source = sbn.packageName,
+                    isPlaying = false
+                )
+            )
+        }
     }
 
     private fun handleMacAction(action: BridgeMessage.NotificationAction) {
@@ -118,7 +157,7 @@ class DexNotificationListener : NotificationListenerService() {
 
     private fun extractOtp(text: String): String? {
         val lower = text.lowercase()
-        val keywords = listOf("code", "otp", "verify", "verification", "pin", "passcode", "token")
+        val keywords = listOf("code", "otp", "verify", "verification", "pin", "passcode", "token", "رمز", "كود")
         if (keywords.none { lower.contains(it) }) return null
         return Regex("\\b(\\d{4,8})\\b").find(text)?.groupValues?.getOrNull(1)
     }

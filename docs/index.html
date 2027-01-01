@@ -145,8 +145,8 @@
           </div>
           <h3>One-Click Finder WebDAV Mount</h3>
           <p>
-            Mount your phone's internal storage right inside macOS Finder with per-session Basic authentication
-            and path-traversal protection.
+            Mount your phone's internal storage right inside macOS Finder with per-session Basic authentication,
+            XML escaping, and path-traversal protection.
           </p>
         </article>
 
@@ -252,19 +252,25 @@ adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk">Copy</bu
               <td>MCP Server</td>
               <td><code>47894</code></td>
               <td>Local HTTP + Bearer</td>
-              <td>AI agent tools on <code>127.0.0.1</code> (Origin-blocked)</td>
+              <td>AI agent tools on <code>127.0.0.1</code> (Origin-blocked, HTTP/HTTPS-only URLs)</td>
             </tr>
             <tr>
               <td>Finder WebDAV</td>
               <td><code>47895</code></td>
               <td>Local HTTP + Basic</td>
-              <td>Finder volume mount for <code>/sdcard</code> with path-traversal guard</td>
+              <td>Finder volume mount for <code>/sdcard</code> (uses ADB, path-traversal guard)</td>
             </tr>
             <tr>
               <td>Audio Bridge</td>
               <td><code>47896</code></td>
               <td>Raw TCP + Token</td>
-              <td>48&nbsp;kHz 16-bit PCM stream (<code>ScreenCaptureKit</code> → <code>AudioTrack</code>)</td>
+              <td>Duplex 48&nbsp;kHz 16-bit PCM (<code>BlackHole 2ch</code> / <code>ScreenCaptureKit</code> ↔ Phone)</td>
+            </tr>
+            <tr>
+              <td>Remote Link</td>
+              <td><code>WSS</code> (Optional)</td>
+              <td>Cloudflare Tunnel</td>
+              <td>Encrypted 5G/remote access via <code>cloudflared</code> (quick or named tunnel)</td>
             </tr>
           </tbody>
         </table>

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 struct RemoteFileItem: Identifiable, Hashable, Sendable {
     var id: String { fullPath }
@@ -66,10 +67,11 @@ struct ADBService: Sendable {
     }
 
     func detectHotspotGatewayIP() async -> String? {
-        for iface in ["en0", "en1", "en2"] {
+        for iface in ["en0", "en1", "en2", "en3", "bridge100"] {
             if let result = try? await ProcessRunner.run(
                 executable: "/usr/sbin/ipconfig",
-                arguments: ["getoption", iface, "router"]
+                arguments: ["getoption", iface, "router"],
+                timeoutSeconds: 2.0
             ), result.exitCode == 0 {
                 let ip = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
                 if isValidIPv4(ip) {
@@ -80,34 +82,87 @@ struct ADBService: Sendable {
         return nil
     }
 
+    func ensureServerStarted(adbBinary: String) async {
+        _ = try? await ProcessRunner.run(
+            executable: adbBinary,
+            arguments: ["start-server"],
+            timeoutSeconds: 6.0
+        )
+    }
+
+    /// Discovers Android 11+ Wireless Debugging endpoints advertised via Bonjour/mDNS.
+    func discoverMDNSWirelessADB(adbBinary: String) async -> [(ip: String, port: Int, service: String)] {
+        guard let res = try? await ProcessRunner.run(
+            executable: adbBinary,
+            arguments: ["mdns", "services"],
+            timeoutSeconds: 3.5
+        ), res.exitCode == 0 else {
+            return []
+        }
+        var found: [(ip: String, port: Int, service: String)] = []
+        for rawLine in res.output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !line.hasPrefix("List of discovered") else { continue }
+            let parts = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).map(String.init)
+            guard let endpoint = parts.last, let colon = endpoint.lastIndex(of: ":") else { continue }
+            let ip = String(endpoint[..<colon])
+            let portStr = String(endpoint[endpoint.index(after: colon)...])
+            guard isValidIPv4(ip), let port = Int(portStr), port > 0, port <= 65535 else { continue }
+            let service = parts.count >= 2 ? parts[1] : "_adb._tcp"
+            found.append((ip: ip, port: port, service: service))
+        }
+        return found
+    }
+
     func listDevices(adbBinary: String) async throws -> [ADBDevice] {
-        let result = try await ProcessRunner.run(executable: adbBinary, arguments: ["devices", "-l"])
+        let result = try await ProcessRunner.run(
+            executable: adbBinary,
+            arguments: ["devices", "-l"],
+            timeoutSeconds: 6.0
+        )
         return parseDevices(result.output)
     }
 
     func connect(adbBinary: String, ip: String, port: Int) async throws -> CommandResult {
-        try await ProcessRunner.run(executable: adbBinary, arguments: ["connect", "\(ip):\(port)"])
+        try await ProcessRunner.run(
+            executable: adbBinary,
+            arguments: ["connect", "\(ip):\(port)"],
+            timeoutSeconds: 6.0
+        )
     }
 
     func disconnect(adbBinary: String, serial: String) async {
-        _ = try? await ProcessRunner.run(executable: adbBinary, arguments: ["disconnect", serial])
+        _ = try? await ProcessRunner.run(
+            executable: adbBinary,
+            arguments: ["disconnect", serial],
+            timeoutSeconds: 4.0
+        )
     }
 
     func enableTCPIP(adbBinary: String, port: Int) async throws -> CommandResult {
-        try await ProcessRunner.run(executable: adbBinary, arguments: ["tcpip", "\(port)"])
+        try await ProcessRunner.run(
+            executable: adbBinary,
+            arguments: ["tcpip", "\(port)"],
+            timeoutSeconds: 8.0
+        )
     }
 
     /// `adb -s <serial> tcpip <port>` — targets one device so stale wireless entries don't
     /// cause "more than one device/emulator".
     func enableTCPIP(adbBinary: String, serial: String, port: Int) async throws -> CommandResult {
-        try await ProcessRunner.run(executable: adbBinary, arguments: ["-s", serial, "tcpip", "\(port)"])
+        try await ProcessRunner.run(
+            executable: adbBinary,
+            arguments: ["-s", serial, "tcpip", "\(port)"],
+            timeoutSeconds: 8.0
+        )
     }
 
     /// IPv4 addresses on the phone, keyed by interface (wlan0, swlan0 = Samsung hotspot, ap0...).
     func phoneIPv4Addresses(adbBinary: String, serial: String) async -> [(iface: String, ip: String)] {
         guard let res = try? await ProcessRunner.run(
             executable: adbBinary,
-            arguments: ["-s", serial, "shell", "ip", "-o", "-4", "addr", "show"]
+            arguments: ["-s", serial, "shell", "ip", "-o", "-4", "addr", "show"],
+            timeoutSeconds: 5.0
         ), res.exitCode == 0 else {
             return []
         }
@@ -124,21 +179,76 @@ struct ADBService: Sendable {
         return out
     }
 
+    enum TCPProbeOutcome: Sendable {
+        case open(rttMs: Int)
+        case refused
+        case unreachable
+    }
+
+    /// Fast native Network.framework TCP probe — no subprocess spawn overhead, distinguishes
+    /// ECONNREFUSED (phone alive, adbd off) from timeout/unreachable!
+    func probeTCPPort(ip: String, port: Int, timeoutMs: Int = 900) async -> TCPProbeOutcome {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: max(1, min(port, 65535)))) else {
+            return .unreachable
+        }
+        let host = NWEndpoint.Host(ip)
+        let startedAt = ContinuousClock.now
+        return await withCheckedContinuation { continuation in
+            let queue = DispatchQueue(label: "com.aymen.galaxdeck.probe.\(UUID().uuidString)")
+            let params = NWParameters.tcp
+            if let tcp = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
+                tcp.noDelay = true
+                tcp.connectionTimeout = max(1, Int(ceil(Double(timeoutMs) / 1000.0)))
+            }
+            let conn = NWConnection(host: host, port: nwPort, using: params)
+            let box = ProbeStateBox()
+
+            @Sendable func finish(_ result: TCPProbeOutcome) {
+                guard box.claim() else { return }
+                conn.cancel()
+                continuation.resume(returning: result)
+            }
+
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    let elapsed = startedAt.duration(to: .now)
+                    let ms = max(1, Int((Double(elapsed.components.seconds) * 1000.0) + (Double(elapsed.components.attoseconds) / 1e15)))
+                    finish(.open(rttMs: ms))
+                case .failed(let err):
+                    if case .posix(let code) = err, code == .ECONNREFUSED {
+                        finish(.refused)
+                    } else {
+                        finish(.unreachable)
+                    }
+                case .waiting(let err):
+                    if case .posix(let code) = err, code == .ECONNREFUSED {
+                        finish(.refused)
+                    }
+                default:
+                    break
+                }
+            }
+            conn.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + .milliseconds(timeoutMs)) {
+                finish(.unreachable)
+            }
+        }
+    }
+
     /// Quick TCP probe (no adb involved) to see whether something listens on ip:port.
     func isPortOpen(ip: String, port: Int, timeoutSeconds: Int = 2) async -> Bool {
-        guard let res = try? await ProcessRunner.run(
-            executable: "/usr/bin/nc",
-            arguments: ["-z", "-G", "\(timeoutSeconds)", ip, "\(port)"]
-        ) else {
-            return false
+        if case .open = await probeTCPPort(ip: ip, port: port, timeoutMs: max(400, timeoutSeconds * 1000)) {
+            return true
         }
-        return res.exitCode == 0
+        return false
     }
 
     func fetchBatteryTelemetry(adbBinary: String, serial: String) async -> PhoneTelemetry? {
         guard let result = try? await ProcessRunner.run(
             executable: adbBinary,
-            arguments: ["-s", serial, "shell", "dumpsys", "battery"]
+            arguments: ["-s", serial, "shell", "dumpsys", "battery"],
+            timeoutSeconds: 5.0
         ), result.exitCode == 0 else {
             return nil
         }
@@ -324,7 +434,8 @@ struct ADBService: Sendable {
     func measureLatencyMs(ip: String) async -> Int? {
         guard let res = try? await ProcessRunner.run(
             executable: "/sbin/ping",
-            arguments: ["-c", "1", "-W", "1000", ip]
+            arguments: ["-c", "1", "-W", "1000", ip],
+            timeoutSeconds: 3.0
         ), res.exitCode == 0 else {
             return nil
         }
@@ -726,5 +837,18 @@ struct ADBService: Sendable {
             guard let num = Int(part), num >= 0, num <= 255 else { return false }
             return true
         }
+    }
+}
+
+private final class ProbeStateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if finished { return false }
+        finished = true
+        return true
     }
 }

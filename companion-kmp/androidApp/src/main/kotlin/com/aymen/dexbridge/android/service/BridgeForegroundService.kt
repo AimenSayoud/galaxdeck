@@ -1,8 +1,5 @@
 package com.aymen.dexbridge.android.service
 
-import android.app.Notification
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -11,12 +8,13 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.IBinder
-import androidx.core.app.NotificationCompat
 import com.aymen.dexbridge.android.GalaxDeckCompanionApp
-import com.aymen.dexbridge.android.share.BinaryTransferClient
+import com.aymen.dexbridge.android.notification.AppNotificationCategory
+import com.aymen.dexbridge.android.notification.AppNotificationSeverity
+import com.aymen.dexbridge.android.notification.DexNotificationManager
 import com.aymen.dexbridge.android.telemetry.DeviceTelemetryReader
-import com.aymen.dexbridge.android.ui.MainActivity
 import com.aymen.dexbridge.shared.domain.ConnectionState
 import com.aymen.dexbridge.shared.protocol.BridgeMessage
 import kotlinx.coroutines.CoroutineScope
@@ -25,8 +23,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -36,13 +36,33 @@ class BridgeForegroundService : Service() {
     private var telemetryJob: Job? = null
     private var incomingJob: Job? = null
     private var stateJob: Job? = null
+    private var audioStateJob: Job? = null
+    private var bonjourJob: Job? = null
+    private var lastConnectionState: ConnectionState? = null
+    private var lastNotifSignature: String? = null
     private var clipboardManager: ClipboardManager? = null
     private var lastSyncedClip: String? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
+    private var wifiCallbackRegistered = false
+
+    private val localNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val app = application as? GalaxDeckCompanionApp ?: return
+            app.bonjourDiscovery.restartDiscovery()
+            app.bridgeClient.onNetworkChanged(app.isWifiOrEthernetActive())
+        }
+
+        override fun onLost(network: Network) {
+            val app = application as? GalaxDeckCompanionApp ?: return
+            app.bridgeClient.onNetworkChanged(app.isWifiOrEthernetActive())
+        }
+    }
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             val app = application as? GalaxDeckCompanionApp ?: return
+            app.bonjourDiscovery.restartDiscovery()
             app.bridgeClient.onNetworkChanged(app.isWifiOrEthernetActive())
         }
 
@@ -58,6 +78,7 @@ class BridgeForegroundService : Service() {
             app.bridgeClient.onNetworkChanged(isLocal)
         }
     }
+
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
         val app = application as? GalaxDeckCompanionApp ?: return@OnPrimaryClipChangedListener
         pushLocalClipboardIfChanged(app)
@@ -73,36 +94,110 @@ class BridgeForegroundService : Service() {
             ?: prefs.getInt("port", BridgeMessage.DEFAULT_PORT)
         val token = intent?.getStringExtra(EXTRA_TOKEN) ?: prefs.getString("token", null)
         val remoteUrl = intent?.getStringExtra(EXTRA_REMOTE_URL) ?: prefs.getString("remote_url", null)
+        val macName = prefs.getString("mac_name", null)
+        val hasSavedPairing = !token.isNullOrBlank() && (!host.isNullOrBlank() || !remoteUrl.isNullOrBlank())
 
-        val currentState = app.bridgeClient.connectionState.value
-        val initialText = formatNotificationText(currentState)
-        startForeground(NOTIFICATION_ID, buildNotification(initialText))
+        app.notificationManager.ensureChannels()
+        val initialNotif = app.notificationManager.buildConnectionNotification(
+            state = app.bridgeClient.connectionState.value,
+            pairedMacName = macName,
+            macTelemetry = _macTelemetry.value,
+            activeTransferCount = app.fileTransferManager.activeTransfers.value.size,
+            hasSavedPairing = hasSavedPairing,
+            mirroredCount = DexNotificationListener.mirroredCount.value
+        )
+
+        val startedOk = runCatching {
+            startForeground(DexNotificationManager.NOTIF_CONNECTION_ID, initialNotif)
+        }.isSuccess
+        if (!startedOk) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         if (!token.isNullOrBlank()) {
             app.bridgeClient.setPairingToken(token)
         }
+        if (!macName.isNullOrBlank()) {
+            app.bridgeClient.setMacName(macName)
+        }
+        app.bridgeClient.setCandidateHosts(app.savedCandidateHosts())
         if (!remoteUrl.isNullOrBlank()) {
             app.bridgeClient.setRemoteWssUrl(remoteUrl)
         }
-        if (!host.isNullOrBlank() || !remoteUrl.isNullOrBlank()) {
+
+        val userDisconnected = prefs.getBoolean("user_disconnected", false)
+        val explicitStart = intent?.getBooleanExtra(EXTRA_USER_INITIATED, false) == true
+        if (explicitStart) {
+            prefs.edit().putBoolean("user_disconnected", false).apply()
+        }
+
+        if (hasSavedPairing && (!userDisconnected || explicitStart)) {
             app.bridgeClient.connect(host.orEmpty(), port, remoteUrl)
         }
 
         registerClipboardListener()
         registerNetworkCallback()
+        startBonjourMonitor(app)
         startTelemetryLoop(app)
         startIncomingListener(app)
         observeConnectionState(app)
+        observeAudioState(app)
         return START_STICKY
     }
 
+    private fun startBonjourMonitor(app: GalaxDeckCompanionApp) {
+        app.bonjourDiscovery.startDiscovery()
+        bonjourJob?.cancel()
+        val prefs = getSharedPreferences("galaxdeck_pairing", Context.MODE_PRIVATE)
+        bonjourJob = serviceScope.launch {
+            app.bonjourDiscovery.discoveredHosts.collect { hosts ->
+                val userDisconnected = prefs.getBoolean("user_disconnected", false)
+                val token = prefs.getString("token", null)
+                if (userDisconnected || token.isNullOrBlank()) return@collect
+                val mac = hosts.firstOrNull() ?: return@collect
+                val remote = prefs.getString("remote_url", null)
+                val state = app.bridgeClient.connectionState.value
+                prefs.edit().putString("host", mac.host).putInt("port", mac.port).apply()
+                app.bridgeClient.setCandidateHosts(app.savedCandidateHosts())
+                when (state) {
+                    is ConnectionState.Disconnected -> {
+                        app.bridgeClient.connect(mac.host, mac.port, remote, force = true)
+                    }
+                    is ConnectionState.Error -> if (!state.isAuthError) {
+                        app.bridgeClient.connect(mac.host, mac.port, remote, force = true)
+                    }
+                    is ConnectionState.Connecting -> if (state.host != mac.host) {
+                        app.bridgeClient.connect(mac.host, mac.port, remote, force = true)
+                    }
+                    is ConnectionState.Connected -> if (state.isRemote) {
+                        app.bridgeClient.onNetworkChanged(true)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
     private fun registerNetworkCallback() {
-        if (networkCallbackRegistered) return
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         connectivityManager = cm
-        runCatching {
-            cm.registerDefaultNetworkCallback(networkCallback)
-            networkCallbackRegistered = true
+        if (!networkCallbackRegistered) {
+            runCatching {
+                cm.registerDefaultNetworkCallback(networkCallback)
+                networkCallbackRegistered = true
+            }
+        }
+        // Also watch local Wi-Fi / Samsung Hotspot (`swlan0`) networks that don't provide INTERNET capability.
+        if (!wifiCallbackRegistered) {
+            runCatching {
+                val request = android.net.NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(request, localNetworkCallback)
+                wifiCallbackRegistered = true
+            }
         }
     }
 
@@ -129,29 +224,81 @@ class BridgeForegroundService : Service() {
         )
     }
 
-    private fun formatNotificationText(state: ConnectionState): String = when (state) {
-        is ConnectionState.Connected -> if (state.isRemote) {
-            "Online via Cloudflare (${state.host})"
-        } else {
-            "Connected on Wi-Fi (${state.host})"
-        }
-        is ConnectionState.Connecting -> if (state.isRemote) {
-            "Connecting online (Cloudflare)..."
-        } else {
-            "Connecting to ${state.host}..."
-        }
-        ConnectionState.Discovering -> "Searching for Mac..."
-        is ConnectionState.Error -> "Retrying (${state.message})..."
-        ConnectionState.Disconnected -> "Disconnected"
-    }
-
     private fun observeConnectionState(app: GalaxDeckCompanionApp) {
         stateJob?.cancel()
-        val nm = getSystemService(NotificationManager::class.java)
+        val prefs = getSharedPreferences("galaxdeck_pairing", Context.MODE_PRIVATE)
         stateJob = serviceScope.launch {
-            app.bridgeClient.connectionState.collect { state ->
-                nm.notify(NOTIFICATION_ID, buildNotification(formatNotificationText(state)))
+            combine(
+                app.bridgeClient.connectionState,
+                app.fileTransferManager.activeTransfers,
+                _macTelemetry,
+                DexNotificationListener.mirroredCount
+            ) { state, transfers, macTel, mirrored ->
+                Quad(state, transfers.size, macTel, mirrored)
+            }.collect { (state, txCount, macTel, mirrored) ->
+                val macName = prefs.getString("mac_name", null)
+                val hasPairing = !prefs.getString("token", null).isNullOrBlank()
+
+                // Deduplicate SystemUI binder updates so identical states don't burn CPU.
+                val notifSig = "$state|$macName|${macTel?.batteryPercent}|${macTel?.cpuPercent}|$txCount|$hasPairing|$mirrored"
+                if (notifSig != lastNotifSignature) {
+                    lastNotifSignature = notifSig
+                    app.notificationManager.updateConnectionNotification(
+                        state = state,
+                        pairedMacName = macName,
+                        macTelemetry = macTel,
+                        activeTransferCount = txCount,
+                        hasSavedPairing = hasPairing,
+                        mirroredCount = mirrored
+                    )
+                }
+
+                // Pause mDNS multicast discovery once directly connected on Wi-Fi/hotspot (saves battery).
+                if (state is ConnectionState.Connected && !state.isRemote) {
+                    app.bonjourDiscovery.stopDiscovery()
+                } else if (state !is ConnectionState.Disconnected && !prefs.getBoolean("user_disconnected", false)) {
+                    app.bonjourDiscovery.startDiscovery()
+                }
+
+                val prev = lastConnectionState
+                val stateChanged = prev != state
+                lastConnectionState = state
+                if (stateChanged && state is ConnectionState.Connected) {
+                    val cameFromRemote = prev is ConnectionState.Connected && prev.isRemote
+                    val cameFromNonWifi = prev !is ConnectionState.Connected || prev.isRemote
+                    // Auto-pull any queued Mac file offers the moment direct Wi-Fi comes up.
+                    if (!state.isRemote && cameFromNonWifi) {
+                        app.fileTransferManager.retryPendingOffers()
+                        if (cameFromRemote) {
+                            app.notificationManager.showSmartAlert(
+                                title = "Switched to Direct Wi-Fi",
+                                body = "Fast local link active (${state.host}). Cloudflare stays on standby.",
+                                category = AppNotificationCategory.CONNECTION,
+                                severity = AppNotificationSeverity.SUCCESS,
+                                stableId = 7001
+                            )
+                        }
+                    } else if (state.isRemote && (prev == null || (prev is ConnectionState.Connected && !prev.isRemote))) {
+                        app.notificationManager.showSmartAlert(
+                            title = "Switched to Cloudflare",
+                            body = "Keeping your Mac connected over encrypted tunnel (${state.host}).",
+                            category = AppNotificationCategory.CONNECTION,
+                            severity = AppNotificationSeverity.INFO,
+                            stableId = 7001
+                        )
+                    }
+                }
             }
+        }
+    }
+
+    private fun observeAudioState(app: GalaxDeckCompanionApp) {
+        audioStateJob?.cancel()
+        audioStateJob = serviceScope.launch {
+            combine(app.audioStreamClient.state, app.audioStreamClient.mode) { s, m -> s to m }
+                .collect { (state, mode) ->
+                    app.notificationManager.updateAudioNotification(state, mode)
+                }
         }
     }
 
@@ -161,19 +308,32 @@ class BridgeForegroundService : Service() {
             app.bridgeClient.incomingMessages.collect { msg ->
                 when (msg) {
                     is BridgeMessage.SharePayload -> {
-                        if (msg.kind == BridgeMessage.SharePayload.Kind.CLIPBOARD ||
-                            msg.kind == BridgeMessage.SharePayload.Kind.TEXT
+                        val content = msg.content.trim()
+                        if (content.isNotEmpty() &&
+                            (msg.kind == BridgeMessage.SharePayload.Kind.CLIPBOARD ||
+                                msg.kind == BridgeMessage.SharePayload.Kind.TEXT ||
+                                msg.kind == BridgeMessage.SharePayload.Kind.URL)
                         ) {
-                            lastSyncedClip = msg.content.trim()
+                            val isUrl = msg.kind == BridgeMessage.SharePayload.Kind.URL ||
+                                content.startsWith("http://") || content.startsWith("https://")
+                            lastSyncedClip = content
                             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("GalaxDeck", msg.content))
+                            clipboard.setPrimaryClip(ClipData.newPlainText("GalaxDeck", content))
+                            app.notificationManager.showClipboardFromMac(content, isUrl)
                         }
                     }
                     is BridgeMessage.NowPlaying -> {
                         latestNowPlaying = if (msg.isPlaying) msg else null
+                        _nowPlaying.value = latestNowPlaying
+                    }
+                    is BridgeMessage.MacTelemetry -> {
+                        _macTelemetry.value = msg
                     }
                     is BridgeMessage.FileOffer -> {
-                        handleFileOffer(app, msg)
+                        app.fileTransferManager.handleFileOffer(msg)
+                    }
+                    is BridgeMessage.FileReceived -> {
+                        app.fileTransferManager.recordAdbFileReceived(msg)
                     }
                     is BridgeMessage.MacAudioStream -> {
                         handleMacAudioStream(app, msg)
@@ -190,55 +350,10 @@ class BridgeForegroundService : Service() {
             return
         }
         val prefs = getSharedPreferences("galaxdeck_pairing", Context.MODE_PRIVATE)
-        val state = app.bridgeClient.connectionState.value
-        val host = (state as? ConnectionState.Connected)?.host ?: prefs.getString("host", null)
+        val host = app.resolveBestLanHost()
         val token = prefs.getString("token", null)
         if (!host.isNullOrBlank() && !token.isNullOrBlank()) {
             app.audioStreamClient.start(host = host, token = token, port = msg.port)
-        }
-    }
-
-    private fun handleFileOffer(app: GalaxDeckCompanionApp, offer: BridgeMessage.FileOffer) {
-        serviceScope.launch(Dispatchers.IO) {
-            val prefs = getSharedPreferences("galaxdeck_pairing", Context.MODE_PRIVATE)
-            val state = app.bridgeClient.connectionState.value
-            val host = (state as? ConnectionState.Connected)?.host ?: prefs.getString("host", null)
-            val token = prefs.getString("token", null)
-            if (host.isNullOrBlank() || token.isNullOrBlank()) return@launch
-
-            val savedPath = BinaryTransferClient.pullOfferedFile(
-                context = applicationContext,
-                host = host,
-                token = token,
-                offerId = offer.offerId,
-                fileName = offer.name,
-                mimeType = offer.mimeType
-            )
-            if (savedPath != null) {
-                val receipt = BridgeMessage.FileReceived(
-                    name = offer.name,
-                    remotePath = savedPath,
-                    isDirectory = false,
-                    timestampMs = System.currentTimeMillis()
-                )
-                _pulledFiles.emit(receipt)
-                val nm = getSystemService(NotificationManager::class.java)
-                val openIntent = Intent(this@BridgeForegroundService, MainActivity::class.java)
-                val pending = PendingIntent.getActivity(
-                    this@BridgeForegroundService,
-                    offer.offerId.hashCode(),
-                    openIntent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
-                val notif = NotificationCompat.Builder(this@BridgeForegroundService, GalaxDeckCompanionApp.CHANNEL_ID)
-                    .setContentTitle("Received from Mac")
-                    .setContentText("${offer.name} → Download/GalaxDeck")
-                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                    .setContentIntent(pending)
-                    .setAutoCancel(true)
-                    .build()
-                nm.notify(2000 + (offer.offerId.hashCode() and 0x7FFF), notif)
-            }
         }
     }
 
@@ -247,30 +362,18 @@ class BridgeForegroundService : Service() {
         val reader = DeviceTelemetryReader(applicationContext)
         telemetryJob = serviceScope.launch {
             while (isActive) {
-                if (app.bridgeClient.connectionState.value is ConnectionState.Connected) {
+                val state = app.bridgeClient.connectionState.value
+                val delayMs = when {
+                    state is ConnectionState.Connected && !state.isRemote -> 25_000L
+                    state is ConnectionState.Connected && state.isRemote -> 45_000L
+                    else -> 20_000L
+                }
+                if (state is ConnectionState.Connected) {
                     app.bridgeClient.send(reader.read())
                 }
-                delay(15_000L)
+                delay(delayMs)
             }
         }
-    }
-
-    private fun buildNotification(text: String): Notification {
-        val openIntent = Intent(this, MainActivity::class.java)
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            openIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        return NotificationCompat.Builder(this, GalaxDeckCompanionApp.CHANNEL_ID)
-            .setContentTitle("GalaxDeck Companion")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentIntent(pendingIntent)
-            .setOngoing(true)
-            .build()
     }
 
     override fun onDestroy() {
@@ -278,38 +381,53 @@ class BridgeForegroundService : Service() {
             runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
             networkCallbackRegistered = false
         }
+        if (wifiCallbackRegistered) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(localNetworkCallback) }
+            wifiCallbackRegistered = false
+        }
         runCatching { clipboardManager?.removePrimaryClipChangedListener(clipListener) }
         clipboardManager = null
         (application as? GalaxDeckCompanionApp)?.audioStreamClient?.stop()
+        (application as? GalaxDeckCompanionApp)?.notificationManager?.cancel(DexNotificationManager.NOTIF_AUDIO_ID)
         telemetryJob?.cancel()
         incomingJob?.cancel()
         stateJob?.cancel()
+        audioStateJob?.cancel()
+        bonjourJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
 
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
     companion object {
-        private const val NOTIFICATION_ID = 1001
         private const val EXTRA_HOST = "extra_host"
         private const val EXTRA_PORT = "extra_port"
         private const val EXTRA_TOKEN = "extra_token"
         private const val EXTRA_REMOTE_URL = "extra_remote_url"
+        private const val EXTRA_USER_INITIATED = "extra_user_initiated"
+
         @Volatile
         var latestNowPlaying: BridgeMessage.NowPlaying? = null
 
-        private val _pulledFiles = MutableSharedFlow<BridgeMessage.FileReceived>(extraBufferCapacity = 16)
-        val pulledFiles = _pulledFiles.asSharedFlow()
+        private val _nowPlaying = MutableStateFlow<BridgeMessage.NowPlaying?>(null)
+        val nowPlayingFlow: StateFlow<BridgeMessage.NowPlaying?> = _nowPlaying.asStateFlow()
+
+        private val _macTelemetry = MutableStateFlow<BridgeMessage.MacTelemetry?>(null)
+        val macTelemetryFlow: StateFlow<BridgeMessage.MacTelemetry?> = _macTelemetry.asStateFlow()
 
         fun start(
             context: Context,
             host: String,
             port: Int = BridgeMessage.DEFAULT_PORT,
             token: String? = null,
-            remoteUrl: String? = null
+            remoteUrl: String? = null,
+            userInitiated: Boolean = false
         ) {
             val intent = Intent(context, BridgeForegroundService::class.java).apply {
                 putExtra(EXTRA_HOST, host)
                 putExtra(EXTRA_PORT, port)
+                putExtra(EXTRA_USER_INITIATED, userInitiated)
                 if (!token.isNullOrBlank()) {
                     putExtra(EXTRA_TOKEN, token)
                 }
@@ -317,11 +435,19 @@ class BridgeForegroundService : Service() {
                     putExtra(EXTRA_REMOTE_URL, remoteUrl)
                 }
             }
-            context.startForegroundService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, BridgeForegroundService::class.java))
+            runCatching {
+                context.stopService(Intent(context, BridgeForegroundService::class.java))
+            }
         }
     }
 }

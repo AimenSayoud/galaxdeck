@@ -8,16 +8,15 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import com.aymen.dexbridge.android.GalaxDeckCompanionApp
+import com.aymen.dexbridge.android.service.BridgeForegroundService
 import com.aymen.dexbridge.shared.protocol.BridgeMessage
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class ShareReceiverActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val app = application as GalaxDeckCompanionApp
         val action = intent?.action
         val type = intent?.type
 
@@ -31,7 +30,7 @@ class ShareReceiverActivity : Activity() {
                     content = sharedText,
                     title = subject
                 )
-                val sent = (application as GalaxDeckCompanionApp).bridgeClient.send(payload)
+                val sent = app.bridgeClient.send(payload)
                 Toast.makeText(
                     this,
                     if (sent) "Sent to Mac" else "Pair with Mac first",
@@ -54,31 +53,26 @@ class ShareReceiverActivity : Activity() {
         }
 
         val prefs = getSharedPreferences("galaxdeck_pairing", Context.MODE_PRIVATE)
-        val host = prefs.getString("host", null)
         val token = prefs.getString("token", null)
-        if (host.isNullOrBlank() || token.isNullOrBlank()) {
+        val savedHost = prefs.getString("host", null)
+        val savedRemote = prefs.getString("remote_url", null)
+        val savedPort = prefs.getInt("port", BridgeMessage.DEFAULT_PORT)
+        if (token.isNullOrBlank() || (savedHost.isNullOrBlank() && app.resolveBestLanHost().isNullOrBlank())) {
             Toast.makeText(this, "Scan Mac QR in GalaxDeck first", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
 
-        Toast.makeText(this, "Sending ${uris.size} file(s) to Mac...", Toast.LENGTH_SHORT).show()
-        val app = application as GalaxDeckCompanionApp
-        app.appScope.launch(Dispatchers.IO) {
-            var successCount = 0
-            for (uri in uris) {
-                if (BinaryTransferClient.sendFile(applicationContext, uri, host, token) != null) {
-                    successCount++
-                }
-            }
-            withContext(Dispatchers.Main) {
-                Toast.makeText(
-                    applicationContext,
-                    if (successCount > 0) "Sent $successCount file(s) to Mac Downloads" else "Transfer failed",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
+        // Keep process alive via foreground service while uploading large files/videos.
+        BridgeForegroundService.start(
+            context = applicationContext,
+            host = app.resolveBestLanHost().orEmpty(),
+            port = savedPort,
+            token = token,
+            remoteUrl = savedRemote
+        )
+        Toast.makeText(this, "Sending ${uris.size} file${if (uris.size == 1) "" else "s"} — see notification bar", Toast.LENGTH_SHORT).show()
+        app.fileTransferManager.enqueueUploads(uris)
         finish()
     }
 

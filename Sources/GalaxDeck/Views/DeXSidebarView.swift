@@ -298,10 +298,10 @@ struct DeXSidebarView: View {
             Divider().overlay(DexTheme.borderSubtle)
 
             ScrollView {
-                PopoverView(viewModel: viewModel)
+                PopoverView(viewModel: viewModel, isCompactDrawer: true)
             }
         }
-        .frame(width: 404)
+        .frame(width: 416)
     }
 
     private var audioIcon: String {

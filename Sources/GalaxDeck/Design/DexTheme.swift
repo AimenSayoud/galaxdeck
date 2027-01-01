@@ -1,15 +1,15 @@
 import SwiftUI
 
 enum DexTheme {
-    static let canvas = Color(red: 0.027, green: 0.043, blue: 0.078)        // #070B14
-    static let surface = Color(red: 0.055, green: 0.090, blue: 0.161)       // #0E1729
-    static let surfaceElevated = Color(red: 0.078, green: 0.125, blue: 0.220) // #142038
+    static let canvas = Color(red: 0.024, green: 0.039, blue: 0.075)        // #060A13
+    static let surface = Color(red: 0.051, green: 0.082, blue: 0.149)       // #0D1526
+    static let surfaceElevated = Color(red: 0.075, green: 0.125, blue: 0.227) // #13203A
     static let cyan = Color(red: 0.220, green: 0.741, blue: 0.973)          // #38BDF8
     static let sapphire = Color(red: 0.145, green: 0.388, blue: 0.922)      // #2563EB
     static let emerald = Color(red: 0.063, green: 0.725, blue: 0.506)       // #10B981
     static let amber = Color(red: 0.961, green: 0.620, blue: 0.043)         // #F59E0B
     static let coral = Color(red: 0.937, green: 0.267, blue: 0.267)         // #EF4444
-    static let border = cyan.opacity(0.22)
+    static let border = cyan.opacity(0.20)
     static let borderSubtle = Color.white.opacity(0.08)
 
     static let primaryGradient = LinearGradient(
@@ -68,32 +68,92 @@ struct DexTileButton: View {
     let icon: String
     var isActive: Bool = false
     var isDisabled: Bool = false
+    var accentColor: Color = DexTheme.cyan
     let action: () -> Void
+    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             VStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isActive ? DexTheme.cyan : .white.opacity(0.9))
+                    .foregroundStyle(isActive ? accentColor : .white.opacity(isHovered ? 1.0 : 0.9))
                 Text(title)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(isHovered ? 0.98 : 0.85))
                     .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, minHeight: 54)
+            .frame(maxWidth: .infinity, minHeight: 56)
             .background(
-                isActive ? DexTheme.cyan.opacity(0.16) : DexTheme.surfaceElevated,
-                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                isActive
+                    ? accentColor.opacity(0.18)
+                    : DexTheme.surfaceElevated.opacity(isHovered && !isDisabled ? 1.0 : 0.88),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(isActive ? DexTheme.cyan.opacity(0.55) : DexTheme.borderSubtle, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(
+                        isActive
+                            ? accentColor.opacity(0.65)
+                            : (isHovered && !isDisabled ? accentColor.opacity(0.42) : DexTheme.borderSubtle),
+                        lineWidth: 1
+                    )
             )
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.42 : 1.0)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
+struct DexMenuTile<MenuContent: View>: View {
+    let title: String
+    let icon: String
+    var isDisabled: Bool = false
+    @ViewBuilder let menuContent: () -> MenuContent
+    @State private var isHovered = false
+
+    var body: some View {
+        Menu {
+            menuContent()
+        } label: {
+            Color.clear
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .background {
+            VStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(isHovered ? 1.0 : 0.9))
+                HStack(spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(isHovered ? 0.98 : 0.85))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(
+                DexTheme.surfaceElevated.opacity(isHovered && !isDisabled ? 1.0 : 0.88),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(isHovered && !isDisabled ? DexTheme.cyan.opacity(0.42) : DexTheme.borderSubtle, lineWidth: 1)
+            )
+            .allowsHitTesting(false)
+        }
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.42 : 1.0)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
     }
 }
 

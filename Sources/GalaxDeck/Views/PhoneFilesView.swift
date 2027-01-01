@@ -90,10 +90,10 @@ struct PhoneFilesView: View {
             }
         }
         .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(DexTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(.quaternary, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(DexTheme.border, lineWidth: 1)
         )
         .task {
             await viewModel.loadRemoteFiles(path: viewModel.currentRemotePath)

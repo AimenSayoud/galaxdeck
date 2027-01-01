@@ -38,6 +38,7 @@ enum BinaryResolver {
 enum ProcessRunnerError: LocalizedError {
     case binaryNotFound(String)
     case launchFailed(String)
+    case timedOut(Double)
 
     var errorDescription: String? {
         switch self {
@@ -45,6 +46,8 @@ enum ProcessRunnerError: LocalizedError {
             return "Could not find executable '\(name)'."
         case .launchFailed(let reason):
             return "Failed to launch process: \(reason)"
+        case .timedOut(let seconds):
+            return "Command timed out after \(Int(seconds))s."
         }
     }
 }
@@ -151,7 +154,11 @@ enum ProcessRunner {
         return drained
     }
 
-    static func runBinary(executable: String, arguments: [String]) async throws -> BinaryCommandResult {
+    static func runBinary(
+        executable: String,
+        arguments: [String],
+        timeoutSeconds: Double? = nil
+    ) async throws -> BinaryCommandResult {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
@@ -163,6 +170,8 @@ enum ProcessRunner {
             process.standardError = FileHandle.nullDevice
 
             let buffer = LockedDataBuffer()
+            let once = OnceFlag()
+
             pipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
                 if !data.isEmpty {
@@ -170,7 +179,23 @@ enum ProcessRunner {
                 }
             }
 
+            if let timeoutSeconds, timeoutSeconds > 0 {
+                let work = DispatchWorkItem {
+                    guard once.claim() else { return }
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    if process.isRunning {
+                        process.terminate()
+                        kill(process.processIdentifier, SIGKILL)
+                    }
+                    try? pipe.fileHandleForReading.close()
+                    continuation.resume(throwing: ProcessRunnerError.timedOut(timeoutSeconds))
+                }
+                once.setTimeoutWork(work)
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: work)
+            }
+
             process.terminationHandler = { proc in
+                guard once.claim() else { return }
                 pipe.fileHandleForReading.readabilityHandler = nil
                 let remaining = drainNonBlocking(handle: pipe.fileHandleForReading)
                 if !remaining.isEmpty {
@@ -184,13 +209,20 @@ enum ProcessRunner {
                 try process.run()
                 try? pipe.fileHandleForWriting.close()
             } catch {
+                guard once.claim() else { return }
                 pipe.fileHandleForReading.readabilityHandler = nil
+                try? pipe.fileHandleForReading.close()
+                try? pipe.fileHandleForWriting.close()
                 continuation.resume(throwing: ProcessRunnerError.launchFailed(error.localizedDescription))
             }
         }
     }
 
-    static func run(executable: String, arguments: [String]) async throws -> CommandResult {
+    static func run(
+        executable: String,
+        arguments: [String],
+        timeoutSeconds: Double? = nil
+    ) async throws -> CommandResult {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
@@ -202,6 +234,8 @@ enum ProcessRunner {
             process.standardError = pipe
 
             let buffer = LockedDataBuffer()
+            let once = OnceFlag()
+
             pipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
                 if !data.isEmpty {
@@ -209,7 +243,23 @@ enum ProcessRunner {
                 }
             }
 
+            if let timeoutSeconds, timeoutSeconds > 0 {
+                let work = DispatchWorkItem {
+                    guard once.claim() else { return }
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    if process.isRunning {
+                        process.terminate()
+                        kill(process.processIdentifier, SIGKILL)
+                    }
+                    try? pipe.fileHandleForReading.close()
+                    continuation.resume(throwing: ProcessRunnerError.timedOut(timeoutSeconds))
+                }
+                once.setTimeoutWork(work)
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: work)
+            }
+
             process.terminationHandler = { proc in
+                guard once.claim() else { return }
                 pipe.fileHandleForReading.readabilityHandler = nil
                 let remaining = drainNonBlocking(handle: pipe.fileHandleForReading)
                 if !remaining.isEmpty {
@@ -224,7 +274,10 @@ enum ProcessRunner {
                 try process.run()
                 try? pipe.fileHandleForWriting.close()
             } catch {
+                guard once.claim() else { return }
                 pipe.fileHandleForReading.readabilityHandler = nil
+                try? pipe.fileHandleForReading.close()
+                try? pipe.fileHandleForWriting.close()
                 continuation.resume(throwing: ProcessRunnerError.launchFailed(error.localizedDescription))
             }
         }
@@ -280,6 +333,37 @@ enum ProcessRunner {
         }
 
         return SupervisedProcess(process: process)
+    }
+}
+
+private final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+    private var timeoutWork: DispatchWorkItem?
+
+    func setTimeoutWork(_ work: DispatchWorkItem) {
+        lock.lock()
+        if claimed {
+            lock.unlock()
+            work.cancel()
+            return
+        }
+        timeoutWork = work
+        lock.unlock()
+    }
+
+    func claim() -> Bool {
+        lock.lock()
+        if claimed {
+            lock.unlock()
+            return false
+        }
+        claimed = true
+        let work = timeoutWork
+        timeoutWork = nil
+        lock.unlock()
+        work?.cancel()
+        return true
     }
 }
 

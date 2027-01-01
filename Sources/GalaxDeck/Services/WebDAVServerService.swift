@@ -6,6 +6,8 @@ final class WebDAVServerService: @unchecked Sendable {
     static let port: UInt16 = 47895
     static let username = "galaxdeck"
     private static let passwordDefaultsKey = "GalaxDeck.WebDAVPassword.v1"
+    private static let maxHeaderBytes = 65_536
+    private static let maxBodyBytes = 128 * 1024 * 1024 // 128 MB cap per WebDAV upload
 
     private let queue = DispatchQueue(label: "com.aymen.galaxdeck.webdav")
     private var listener: NWListener?
@@ -61,7 +63,7 @@ final class WebDAVServerService: @unchecked Sendable {
 
             let sep = Data("\r\n\r\n".utf8)
             guard let headerEnd = buffer.range(of: sep) else {
-                if isComplete || error != nil {
+                if isComplete || error != nil || buffer.count > Self.maxHeaderBytes {
                     connection.cancel()
                 } else {
                     self.readHTTPRequest(on: connection, accumulated: buffer)
@@ -102,6 +104,10 @@ final class WebDAVServerService: @unchecked Sendable {
             }
 
             let contentLength = Int(headers["content-length"] ?? "0") ?? 0
+            guard contentLength >= 0, contentLength <= Self.maxBodyBytes else {
+                self.sendResponse(connection, status: "413 Payload Too Large", headers: [:], body: Data())
+                return
+            }
             let bodyStart = headerEnd.upperBound
             let currentBodyCount = buffer.count - bodyStart
 
@@ -234,9 +240,10 @@ final class WebDAVServerService: @unchecked Sendable {
 
         var xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n"
         for e in entries {
+            let safeHref = Self.escapeXML(e.href)
             xml += """
               <D:response>
-                <D:href>\(e.href)</D:href>
+                <D:href>\(safeHref)</D:href>
                 <D:propstat>
                   <D:prop>
                     <D:resourcetype>\(e.isDir ? "<D:collection/>" : "")</D:resourcetype>
@@ -265,6 +272,15 @@ final class WebDAVServerService: @unchecked Sendable {
         connection.send(content: full, completion: .contentProcessed { _ in
             connection.cancel()
         })
+    }
+
+    private static func escapeXML(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&apos;")
     }
 
     private static func parseHeaders(_ lines: ArraySlice<String>) -> [String: String] {

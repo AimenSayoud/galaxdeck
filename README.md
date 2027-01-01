@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="scripts/galaxdeck_cover.png" width="100%" alt="GalaxDeck — Samsung DeX and Android Continuity for macOS" />
+<img src="scripts/galaxdeck_cover.png" width="100%" alt="GalaxDeck — Connect your Samsung Galaxy or Android phone to your Mac wirelessly" />
 
 <br />
 
@@ -8,9 +8,9 @@
 
 # GalaxDeck
 
-**Native Samsung DeX for macOS and Wireless Continuity for Android**
+**Use your Samsung Galaxy or Android phone and your Mac as one seamless workspace — no cables required.**
 
-Stream One UI 8+ Samsung DeX at 60 FPS on Mac, mount phone storage in Finder without cables, route system audio between macOS and Android over Wi-Fi, mirror notifications with 2FA OTP autofill, and control your Mac from a pocket trackpad.
+Run **Samsung DeX on Mac** in a smooth, resizable desktop window. Send photos and files back and forth like **AirDrop for Android**. Stream sound between your Mac and phone over Wi-Fi. Read phone notifications, reply to messages, auto-copy 2FA login codes, and turn your phone into a wireless Mac trackpad and webcam.
 
 <p>
   <a href="https://github.com/AimenSayoud/galaxdeck/releases/latest/download/GalaxDeck-macOS.zip">
@@ -24,7 +24,7 @@ Stream One UI 8+ Samsung DeX at 60 FPS on Mac, mount phone storage in Finder wit
   </a>
 </p>
 
-[All Releases & Checksums](https://github.com/AimenSayoud/galaxdeck/releases/latest) · [Quick Start](#quick-start) · [Architecture](#architecture-and-network-channels)
+[Download Releases](https://github.com/AimenSayoud/galaxdeck/releases/latest) · [Why GalaxDeck?](#what-problems-does-galaxdeck-solve) · [Screenshots](#app-screenshots) · [Easy Setup](#getting-started-in-3-minutes) · [FAQ](#frequently-asked-questions) · [For Developers](#for-developers--power-users)
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-0f172a?style=flat-square)
 ![Android 10+](https://img.shields.io/badge/Android-10%2B-166534?style=flat-square)
@@ -36,134 +36,263 @@ Stream One UI 8+ Samsung DeX at 60 FPS on Mac, mount phone storage in Finder wit
 
 ---
 
-## Overview
+## What Problems Does GalaxDeck Solve?
 
-Samsung discontinued *DeX for PC*, leaving macOS users without an official desktop experience for Samsung Galaxy devices or native continuity features such as wireless file drop, audio routing, and notification sync.
+If you use a **Samsung Galaxy** or **Android phone** with a **Mac**, you probably miss the seamless features Apple gives iPhone users — and Samsung discontinued the official *DeX for PC* app. **GalaxDeck** bridges that gap in one lightweight Mac menu bar app and a matching Android app.
 
-**GalaxDeck** solves this with a native **Swift 6 / SwiftUI** macOS menu bar application paired with a **Kotlin Multiplatform (Jetpack Compose)** Android companion app. It works over **USB**, **mobile hotspot**, **home or office Wi-Fi**, or **Tailscale** — with core continuity features operating even when USB and ADB are disconnected.
-
----
-
-## Key Capabilities
-
-| Capability | Description | Works Without USB / ADB |
+| Everyday Problem | How GalaxDeck Solves It | Needs a Cable? |
 |---|---|---|
-| **Samsung DeX on macOS** | Streams One UI 8+ / Android DeX in a dynamically resizable `H.265` 60 FPS window (`scrcpy 5.1` `--flex-display`) with a floating control sidebar | Requires Wireless ADB (`5555`) or USB |
-| **Two-Way File Sharing** | Drag and drop files or folders onto the Mac menu bar, or share directly from **Samsung My Files** and Gallery to `~/Downloads` | **Yes** (Companion Wi-Fi) |
-| **Mac Audio to Phone** | Captures macOS system audio via `ScreenCaptureKit` and streams 48 kHz 16-bit PCM to Android `AudioTrack` with clock-drift compensation | **Yes** (Companion Wi-Fi) |
-| **Phone Audio and Microphone** | Routes phone/DeX audio to Mac speakers, Phone, or Both, or uses your phone as a Mac microphone / voice memo recorder | Wireless ADB / USB (with Wi-Fi fallback) |
-| **Notifications and 2FA Autofill** | Mirrors Android notifications to macOS banners, supports inline replies, and copies incoming 2FA verification codes to the Mac clipboard | **Yes** (Companion Wi-Fi) |
-| **Remote Trackpad and Macros** | Multi-touch Mac trackpad control, keyboard shortcuts (`Cmd+C`, `Cmd+V`, Spotlight), and custom action macros from your phone | **Yes** (Companion Wi-Fi) |
-| **Finder WebDAV and Local MCP** | One-click macOS **Finder** WebDAV mount scoped to `/sdcard`, plus a Bearer-authenticated local HTTP/MCP bridge for automation | Wireless ADB / USB (WebDAV) & Wi-Fi (MCP) |
+| **"I want Samsung DeX on my Mac screen"** | Opens Samsung DeX (One UI 8+) in a crisp, resizable 60 FPS desktop window on macOS — with a floating sidebar, window snapping, and an app switcher | USB once, then **Wi-Fi** |
+| **"There is no AirDrop between Android and Mac"** | Drag files or folders onto the Mac menu bar to send them to your phone, or share directly from **Samsung My Files** and **Gallery** straight to `~/Downloads` — with live progress, speed, ETA, cancel, and retry | **No** (works over Wi-Fi) |
+| **"I want to hear my Mac on my phone headphones"** | Streams Mac system sound straight to your phone over Wi-Fi (works with BlackHole 2ch or built-in Mac audio capture), and lets you use your phone as a Mac microphone or voice memo recorder | **No** for Mac → Phone |
+| **"I keep grabbing my phone for texts and 2FA codes"** | Shows Android notifications right on your Mac so you can reply inline, and automatically copies incoming 2FA verification codes to your Mac clipboard | **No** (works over Wi-Fi) |
+| **"Copy-pasting between phone and Mac is tedious"** | Two-way **text and image clipboard sync** plus clipboard history, plus one-click **Send Browser Tab** from Safari, Chrome, Arc, or Brave to your phone | **No** (works over Wi-Fi) |
+| **"I want to control my Mac from across the room"** | Turns your phone into a **multi-touch wireless trackpad, keyboard, and quick-action remote** (lock Mac, launch apps, snap windows, run fingerprint-protected shortcuts) | **No** (works over Wi-Fi) |
+| **"I'm away from home Wi-Fi on 5G"** | Optional **Remote Link** uses an encrypted Cloudflare tunnel (`wss://`) so your phone stays connected to your Mac for clipboard, notifications, commands, and status anywhere | **No** (works over 5G / Wi-Fi) |
+| **"I'm screen-sharing and don't want private alerts popping up"** | One tap or **`⌘⇧P`** enables **Privacy Shield** to pause mirrored phone notifications and clipboard popups during meetings or demos | **No** |
+
+> **Works on more than Samsung:** Every wireless continuity feature (file drops, audio streaming, notifications, 2FA autofill, clipboard sync, trackpad, macros, and remote link) works on **any Android 10+ phone**. Samsung DeX desktop mode requires a Samsung Galaxy device with DeX support.
 
 ---
 
-## Samsung DeX Experience on macOS
+## App Screenshots
 
-GalaxDeck applies targeted optimizations for One UI 8+ virtual displays so wireless and wired DeX sessions remain crisp, responsive, and predictable:
+## App Screenshots
 
-- **Dynamic Flex Display (`--flex-display`)**: Resizing the macOS DeX window resizes the Android virtual display in real time without restarting `scrcpy`.
-- **Tuned Encoding Presets**: Uses `1920x1080/160` with `H.265` at 60 FPS (`16 Mbps` over USB, `8 Mbps` over Wi-Fi) to avoid mobile encoder throttling.
-- **Clean Pre-Launch Initialization**: Resets freeform desktop defaults cleanly before launch so phone and DeX window states do not conflict across sessions.
-- **Persistent Workspace (`--no-vd-destroy-content`)**: Closing the DeX window preserves open Android apps instead of terminating your session.
-- **Floating Sidebar, Pill, and Live App Switcher**:
-  - **Floating Pill**: Draggable compact pill showing live battery percentage when working fullscreen.
-  - **2-Column Control Rail**: Quick access to **Snap Left 1/2**, **Snap Right 1/2**, **Maximize**, **Zoom In / Zoom Out**, **Pull App**, **Privacy Shield (`Cmd+Shift+P`)**, and file/audio controls.
-  - **Live Running DeX Apps**: Queries active DeX tasks via `dumpsys activity activities` so you can switch open apps directly from the macOS sidebar.
-- **Guided USB Wireless ADB Recovery**: If your phone restarts and disables wireless debugging or changes its IP address, GalaxDeck detects the unreachable endpoint, notifies you to connect USB once, executes `adb tcpip 5555`, saves the refreshed address, and resumes DeX.
+> All screenshots below use clean demo data — no real IP addresses, device serials, or pairing QR codes are shown.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/assets/screenshots/macos-cockpit.png" alt="GalaxDeck macOS Cockpit tab showing connection status, live file transfer progress, Quick Actions, and Audio routing" width="100%" />
+      <br /><strong>Cockpit</strong> — Live transfers, Quick Actions, &amp; Audio routing
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/assets/screenshots/macos-display.png" alt="GalaxDeck macOS Display tab with One UI 8 Optimal preset, Flex Display, H.265 60 FPS stream settings, and Android 16 Desktop window snapping" width="100%" />
+      <br /><strong>Display &amp; DeX</strong> — Flex Display, H.265 60 FPS, &amp; window snapping
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/assets/screenshots/macos-audio.png" alt="GalaxDeck macOS Duplex Audio Console with Mac-to-Phone streaming, Phone Mic input, BlackHole 2ch, System Mix, and monitor output controls" width="100%" />
+      <br /><strong>Duplex Audio Console</strong> — Mac ↔ Phone Wi-Fi &amp; USB audio
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/assets/screenshots/macos-settings.png" alt="GalaxDeck macOS Settings tab with privacy-redacted QR pairing preview, automation toggles, global hotkeys, and network configuration" width="100%" />
+      <br /><strong>System &amp; Automation</strong> — Toggles, hotkeys, &amp; Cloudflare Remote Link
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/assets/screenshots/macos-dex-sidebar.png" alt="GalaxDeck floating DeX sidebar showing the Fullscreen Pill, Collapsed Rail, and Expanded Control Center drawer" width="72%" />
+      <br /><strong>Floating DeX Sidebar</strong> — Fullscreen Pill, Collapsed Rail, &amp; Expanded Control Center
+    </td>
+  </tr>
+</table>
 
 ---
 
-## Cable-Free Continuity (No ADB Required)
+## How Everything Fits Together
 
-Even when no USB cable is attached and ADB is disabled:
+### 1. Everyday Wireless Mode (No Cable, No USB Debugging)
+Install both apps, scan the **QR code** once, and you are connected. Your phone remembers your Mac and automatically reconnects over Wi-Fi (or optional encrypted **Remote Link** when you switch to 5G/mobile data).
 
-- **Bonjour (`_galaxdeck._tcp`) and QR Pairing**: Scan the pairing QR code from the macOS Settings window once; subsequent connections discover your Mac automatically on the local network.
-- **Two-Way File Drop (`:47893`)**: Send files or folders (zipped automatically) from macOS to `Download/GalaxDeck`, or share from **Samsung My Files** straight to `~/Downloads`.
-- **Mac-to-Phone Audio (`:47896`)**: Stream macOS audio to your phone over raw TCP without virtual audio drivers like BlackHole, complete with jitter-buffer and drift telemetry.
+- **Send & Receive Files**: Drag files or folders onto the GalaxDeck menu bar icon, drop files into the optional **Drop Folder**, or share from **Samsung My Files / Gallery** straight to your Mac's `Downloads` folder. Large folders are zipped automatically, and both apps show live progress bars, transfer speed, ETA, cancel buttons, and *"Waiting for Wi-Fi"* status.
+- **Notifications & 2FA Codes**: Mirrors phone notifications to native macOS banners with inline replies. Incoming one-time login codes (OTP) are copied automatically so you can just press **`⌘V`**. On Android, the built-in **Notification Center** lets you quiet specific apps, pause alerts in Quiet Mode, or toggle connection/transfer/audio notifications.
+- **Live Clipboard & Tab Handoff**: Copy a link, text, or image on one device and paste it on the other. Push the active tab from Safari, Chrome, Arc, or Brave directly to your phone.
+- **Wireless Trackpad & Quick Remote**: Move the Mac cursor, scroll, right-click, drag, type text, use Mac shortcuts (`⌘C`, `⌘V`, `⌘Z`, Spotlight, Mission Control, switch Spaces), snap Mac windows, launch apps, or lock your Mac — with **fingerprint / biometric lock** available for custom macro scripts.
+- **Audio Console**: Stream Mac system audio to your phone over Wi-Fi, send your **Phone Mic** or **Phone Playback Audio** back to your Mac, play a built-in **440 Hz test tone** for instant setup checks, and rely on automatic **Feedback Loop Guard** protection so audio never echoes.
+- **Smart Route Finder**: Click **Routes** or **Find Best** to see every available connection (USB, Phone Wi-Fi, Hotspot, Manual IP, Wireless Debugging, or Tailscale) tested with live latency and automatically choose the fastest path.
+- **Quick Settings Tile**: Add the **GalaxDeck tile** to your Android pull-down shade for one-tap control.
+
+### 2. Full Samsung DeX Mode on macOS (USB or Wireless Wi-Fi)
+When connected over **USB**, **mobile hotspot**, **home Wi-Fi**, or **Tailscale** with Wireless Debugging enabled, GalaxDeck unlocks the complete desktop experience:
+
+- **Smooth, Resizable 60 FPS Window**: Streams One UI 8+ / Android DeX using `H.265` with **Flex Display** — resize the Mac window freely and DeX adapts live without restarting.
+- **Floating Sidebar & Fullscreen Pill**: A sleek frosted-glass control rail lets you **Snap Left ½**, **Snap Right ½**, **Maximize**, **Pull Phone App** into DeX, **Zoom In / Zoom Out**, capture screenshots, or collapse down to a tiny draggable **battery pill** while fullscreen.
+- **Live Running DeX Apps Switcher**: See which Android apps are open in DeX right now and jump between them or close them from the macOS sidebar.
+- **Standalone App Windows & Mini Sidecar**: Pop any phone app out into its own Mac window, or pin a compact floating portrait sidecar in the corner of your screen.
+- **Phone Camera / Studio Webcam & Voice Memo**: Use your phone's rear or front camera as a crisp 1080p60 borderless window on your Mac, or record quick voice memos straight from your phone mic.
+- **Mount Phone Storage in Finder**: One click mounts your phone's `/sdcard` right inside **macOS Finder** (via secure localhost WebDAV), and the optional **Finder Quick Action** adds right-click **Send to Samsung Galaxy** for any file or APK.
+- **Battery, Thermal & Bitrate Guards**: Watches phone temperature and latency, automatically steps down bitrate if things get warm or congested, and keeps your open DeX apps alive across window closes if you enable **Keep Apps**.
+- **Guided USB Recovery**: If your phone restarts overnight and disables wireless debugging or changes its Wi-Fi IP, GalaxDeck spots the problem, asks you to plug in USB once, re-enables wireless mode, remembers the new address, and resumes automatically.
+
+### 3. Stay Connected Away From Home (Optional Remote Link)
+Enable **Remote Link** (requires `cloudflared` via Homebrew) to reach your Mac from cellular/5G networks without opening router ports:
+- **Zero-setup Quick Tunnel**: Starts an encrypted `wss://` Cloudflare tunnel automatically, reconnects on drops, and pushes the live address straight to your paired phone.
+- **Permanent Named Tunnel (Optional)**: Enter your own Cloudflare tunnel hostname and token in **Settings** for a permanent URL that never changes. The token is passed securely via environment variable (`TUNNEL_TOKEN`), never as a visible command-line flag.
+- **Smart Wi-Fi Priority**: When you return home, GalaxDeck automatically prefers your faster direct Wi-Fi or USB connection over the remote tunnel.
 
 ---
 
-## Requirements
+## Keyboard Shortcuts (macOS)
 
-- **Mac**: macOS 14+ (Apple Silicon or Intel), Homebrew packages `android-platform-tools` and `scrcpy` (`5.1+` recommended for `--flex-display`).
-- **Android**: Android 10+ (API 29+). Samsung Galaxy with One UI / Samsung DeX is required for DeX desktop mode; all continuity features (file transfer, audio, notifications, trackpad) work on standard Android devices.
+| Shortcut | Action |
+|---|---|
+| **`⌘⇧D`** | Launch or focus Samsung DeX |
+| **`⌘⇧S`** | Capture an instant DeX screenshot to `~/Downloads` and clipboard |
+| **`⌘⇧P`** | Toggle **Privacy Shield** (pause mirrored notifications & clipboard popups) |
+| **`⌘⇧L`** | Lock / sleep Mac display |
 
 ---
 
-## Quick Start
+## Getting Started in 3 Minutes
 
-### Option A: Install Prebuilt Releases (Recommended)
+### What You Need
+- **Mac**: macOS 14 (Sonoma) or newer (Apple Silicon or Intel).
+- **Phone**: Android 10 or newer (Samsung Galaxy needed only for DeX desktop mode).
+- **Free Mac helper tools**: `android-platform-tools` and `scrcpy` (installed in one Homebrew command below). Optional: `cloudflared` for Remote Link over 5G, and **BlackHole 2ch** if you prefer virtual-cable audio capture.
 
-1. Download **`GalaxDeck-macOS.zip`** and **`GalaxDeck-Android.apk`** directly:
+### Step 1: Install the Apps (Recommended)
+
+1. Download both apps:
    - [Download GalaxDeck for macOS (.zip)](https://github.com/AimenSayoud/galaxdeck/releases/latest/download/GalaxDeck-macOS.zip)
    - [Download GalaxDeck for Android (.apk)](https://github.com/AimenSayoud/galaxdeck/releases/latest/download/GalaxDeck-Android.apk)
-   - Or browse all assets on the [Releases page](https://github.com/AimenSayoud/galaxdeck/releases/latest).
-2. Install required macOS CLI dependencies:
+   - Or browse all releases and checksums on the [Releases page](https://github.com/AimenSayoud/galaxdeck/releases/latest).
+2. Open **Terminal** on your Mac and install the helper tools:
    ```bash
    brew install android-platform-tools scrcpy
    ```
-3. Unzip `GalaxDeck-macOS.zip`, move **`GalaxDeck.app`** into `/Applications`, and launch it.
-4. Install `GalaxDeck-Android.apk` on your phone (or via `adb install -r GalaxDeck-Android.apk`).
-5. Open **Settings** in GalaxDeck on macOS and scan the QR code from the Android Companion app to pair.
+   *(Optional, for Remote Link over 5G: `brew install cloudflared`)*
+3. Unzip `GalaxDeck-macOS.zip`, drag **`GalaxDeck.app`** into **Applications**, and open it. You will see the GalaxDeck icon in the top-right macOS menu bar.
+4. Install `GalaxDeck-Android.apk` on your phone (or run `adb install -r GalaxDeck-Android.apk`).
 
-### Option B: Build from Source
+### Step 2: Pair Once with the QR Code
+
+1. Click the GalaxDeck icon in your Mac menu bar → **System** tab (or click **Big QR**).
+2. Open **GalaxDeck** on your phone → **Connect** tab → scan the QR code on your Mac screen.
+3. Done! Your phone and Mac remember the pairing and reconnect automatically from then on.
+
+> **Tip:** Only click **New Token** inside the QR pairing window if you want to disconnect previously paired phones. Keeping the same token lets your phone reconnect seamlessly after sleep or switching between Wi-Fi and 5G.
+
+### Step 3: Optional — Turn On Samsung DeX Mode (First-Time USB Setup)
+
+1. Open **Settings → About phone → Software information** on your Samsung Galaxy or Android phone, and tap **Build number** seven times until you see *"Developer mode has been enabled"*.
+2. Go back to **Settings → Developer options** and turn on **USB debugging** (and **Wireless debugging** if available).
+3. Plug your phone into your Mac with a **USB data cable** (not a charge-only cable), unlock your phone, and tap **Allow** on *"Allow USB debugging?"* (check **Always allow from this computer** so you only do this once).
+   - *Tip:* If your Mac doesn't spot the phone right away, unplug/replug the cable and run `adb devices` in Terminal — you should see your device listed as `device`.
+4. Click **Launch DeX** in the GalaxDeck **Cockpit**. GalaxDeck can also enable Wireless ADB (`adb tcpip 5555`) so you can unplug the cable and keep using DeX over Wi-Fi.
+5. Resize the window freely, use the floating sidebar on the edge, and enjoy DeX on your Mac.
+
+> Remember: QR-paired continuity features (file drops, Mac-to-phone audio, notifications, 2FA autofill, clipboard sync, trackpad, and Remote Link) work independently without USB debugging or ADB.
+
+### macOS & Android Permissions Explained
+
+GalaxDeck only asks for permissions that directly power features you choose to use:
+
+| Permission | Why It's Needed |
+|---|---|
+| **Local Network (macOS)** | Finds your phone on your Wi-Fi or hotspot without typing IP addresses |
+| **Accessibility (macOS)** | Lets the phone trackpad/keyboard control your Mac and positions the DeX sidebar |
+| **Screen & System Audio Recording (macOS)** | Streams Mac system sound to your phone via ScreenCaptureKit and takes DeX snapshots |
+| **Microphone (macOS & Android)** | Captures audio from BlackHole 2ch or sends your phone mic to your Mac |
+| **Notifications (macOS & Android)** | Mirrors Android notifications (with optional inline replies & 2FA code copy) |
+| **Biometric / Fingerprint (Android, optional)** | Protects custom Mac macro scripts from accidental taps |
+
+---
+
+## Frequently Asked Questions
+
+**Does GalaxDeck replace the discontinued Samsung DeX for PC app on Mac?**
+Yes. It brings Samsung DeX (One UI 8+) to macOS with 60 FPS `H.265` streaming, live window resizing, a floating control sidebar, and automatic Wi-Fi reconnection.
+
+**Do I need to plug in a USB cable every time?**
+No. File transfers, Mac-to-phone audio, notifications, 2FA code copy, clipboard sync, remote trackpad, and Remote Link work completely wirelessly. For DeX mode, you only need USB once after a phone reboot (if wireless debugging turns itself off).
+
+**Does it work with non-Samsung Android phones?**
+Yes. All continuity features work on Android 10+ devices. Only the Samsung DeX desktop window requires a Samsung Galaxy device with DeX.
+
+**Do I need BlackHole installed to stream Mac audio to my phone?**
+No. BlackHole 2ch is supported (and great for zero-overhead routing), but GalaxDeck can also capture Mac system audio directly using macOS ScreenCaptureKit or play a test tone with no extra driver.
+
+**Is my data sent to the cloud or any third-party server?**
+No. By default, everything stays directly on your local Wi-Fi network or USB cable. The optional **Remote Link** only activates when you turn it on, creating a direct encrypted tunnel through Cloudflare to your own Mac.
+
+**What about Android backups?**
+The Android app sets `android:allowBackup="false"` so your saved pairing token and settings are never uploaded to cloud backups.
+
+---
+
+## Security & Privacy
+
+GalaxDeck is designed to keep your devices and local network locked down:
+
+- **Pairing Tokens & Constant-Time Checks**: Every control connection (`:47892`), file drop (`:47893`), and audio stream (`:47896`) requires a randomly generated 192-bit pairing token checked in constant time. Unauthenticated sockets time out within 5–10 seconds.
+- **Localhost-Only Finder WebDAV & Automation API**: Both Finder WebDAV (`:47895`) and the local MCP automation bridge (`:47894`) bind strictly to `127.0.0.1`, reject browser `Origin` headers (blocking CSRF / DNS rebinding), enforce `Host` validation, and require per-session authentication (Basic auth / Bearer token).
+- **Safe File Paths & XML Escaping**: WebDAV blocks path traversal (`..`, `\`, `\0`) outside `/sdcard`, refuses to delete top-level system folders (`DCIM`, `Download`, `Documents`, etc.), caps request headers/uploads, and XML-escapes filenames. Binary Drop strips directory paths, null bytes, and newlines from incoming filenames and enforces size bounds.
+- **Safe Links & Shell Handling**: Incoming URLs from phone shares, remote commands, and ADB handoffs are restricted strictly to `http://` and `https://` schemes. App-launch commands block option flags (`-`), ADB package/shell calls are strictly validated and single-quote escaped, and AppleScript mounts escape credentials.
+- **Zero Secret Leakage in Process Lists**: Named Cloudflare tunnel tokens are passed via the `TUNNEL_TOKEN` environment variable rather than `--token` command-line arguments so they do not appear in local process listings (`ps`).
+- **Network Note**: Local LAN Wi-Fi channels use plain TCP/`ws://` for maximum speed and zero-certificate setup; only use them on trusted networks. When connecting outside your home network, enable **Remote Link** for end-to-end TLS (`wss://`) via Cloudflare.
+- **No Tracking or Telemetry**: No analytics, no ads, no accounts, and no hardcoded IP addresses or credentials anywhere in the repository.
+
+---
+
+## For Developers & Power Users
+
+### Build from Source
 
 ```bash
-# 1. Install dependencies
+# 1. Install macOS dependencies
 brew install android-platform-tools scrcpy
+# Optional: brew install cloudflared
 
-# 2. Build and launch the macOS app
+# 2. (Optional) Create a stable local signing identity so macOS keeps permissions across rebuilds
+./scripts/make_signing_identity.sh
+
+# 3. Build, install, and launch GalaxDeck.app
 ./scripts/build_app.sh
 cp -R build/GalaxDeck.app /Applications/GalaxDeck.app
 open -a /Applications/GalaxDeck.app
 
-# 3. Build and install the Android Companion APK
+# 4. Build and install the Android Companion APK
 cd companion-kmp
 ./gradlew :androidApp:assembleDebug
 adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
----
+### Android Release Signing
+Provide signing secrets via environment variables or `~/.gradle/gradle.properties` (never commit keystores or passwords):
+- `DEXBRIDGE_STORE_FILE`
+- `DEXBRIDGE_STORE_PASSWORD`
+- `DEXBRIDGE_KEY_ALIAS`
+- `DEXBRIDGE_KEY_PASSWORD`
 
-## Architecture and Network Channels
+### Architecture & Network Channels
 
 ```text
 galaxdeck/
 ├── Sources/GalaxDeck/          # Native macOS app (Swift 6, SwiftUI, ScreenCaptureKit, Network.framework)
-│   ├── Audio/                  # SystemAudioCapture + AudioBridgeServer (:47896)
-│   ├── Services/               # ADB, scrcpy, Companion WS (:47892), BinaryDrop (:47893), MCP (:47894), WebDAV (:47895)
-│   ├── ViewModels/             # BridgeViewModel (connection lifecycle, USB recovery, hybrid routing)
-│   └── Views/                  # Menu bar cockpit, DeX floating sidebar & pill, Phone Files, Settings
+│   ├── App/                    # Menu bar app entry point
+│   ├── Audio/                  # Duplex AudioBridgeServer (:47896), ScreenCaptureKit, DeviceCapture, TestTone
+│   ├── Design/                 # DexTheme design system and reusable components
+│   ├── Models/                 # SessionConfig, scrcpy presets, ADBDevice, logs
+│   ├── Services/               # ADB, scrcpy, Companion WS (:47892), BinaryDrop (:47893), MCP (:47894),
+│   │                           # WebDAV (:47895), RemoteTunnel, RoutePlanner, FileTransferTracker, HotKeys,
+│   │                           # BrowserHandoff, DropFolderWatcher, FinderQuickAction, TrackpadInjector
+│   ├── ViewModels/             # BridgeViewModel (connection lifecycle, hybrid routing, recovery)
+│   └── Views/                  # Cockpit, Display, Audio Console, System/Settings, QR Window,
+│                               # Floating DeX Sidebar & Pill, Phone Files, Log Drawer
 ├── companion-kmp/              # Kotlin Multiplatform + Jetpack Compose Android companion
-│   ├── shared/                 # Shared protocol models and WebSocket client
-│   └── androidApp/             # Foreground service, AudioTrack jitter sink, Trackpad, Samsung My Files integration
+│   ├── shared/                 # Shared protocol models and WebSocket BridgeClient
+│   └── androidApp/             # Connect / Deck / Pad / Share / System tabs, Foreground service,
+│                               # Notification Center, AudioTrack jitter sink, Quick Settings tile
 ├── web/                        # Next.js product showcase website
 ├── docs/                       # Static GitHub Pages showcase
-└── scripts/                    # App icons, cover banner, and macOS .app build script
+└── scripts/                    # App icons, cover banner, local signing helper, and macOS build script
 ```
 
-| Channel / Service | Port / Protocol | Transport | Purpose |
+| Channel / Service | Port / Protocol | Exposure | Purpose |
 |---|---|---|---|
-| **Wireless ADB** | `5555` (TCP) | USB / Wi-Fi | `scrcpy` DeX streaming, window snapping, and live app inspection |
-| **Companion Control** | `47892` (WebSocket) | Wi-Fi / LAN | QR-paired control channel, Bonjour `_galaxdeck._tcp`, clipboard, notifications |
-| **Binary File Drop** | `47893` (TCP) | Wi-Fi / LAN | Token-authenticated bidirectional file and folder transfers |
-| **Local Agent / MCP** | `47894` (HTTP) | `127.0.0.1` | Bearer-token protected JSON-RPC bridge for local automation |
-| **Finder WebDAV** | `47895` (HTTP/WebDAV) | `127.0.0.1` | Auto-authenticated macOS Finder mount scoped to `/sdcard` |
-| **AudioBridge** | `47896` (TCP PCM) | Wi-Fi / LAN | Low-latency 48 kHz 16-bit Mac-to-Phone system audio stream |
+| **Wireless ADB** | `5555` (TCP) | USB / Wi-Fi | `scrcpy` DeX stream, window snapping, live running app inspection, WebDAV backend |
+| **Companion Control** | `47892` (WebSocket) | Wi-Fi / LAN / `wss://` | QR-paired control, Bonjour `_galaxdeck._tcp`, notifications, clipboard, trackpad, telemetry |
+| **Binary File Drop** | `47893` (TCP) | Wi-Fi / LAN | Token-authenticated bidirectional file & folder transfers (no ADB needed) |
+| **Local Agent / MCP** | `47894` (HTTP JSON-RPC) | `127.0.0.1` only | Bearer-authenticated local automation (`get_phone_status`, `snap_dex_screenshot`, `send_file_to_phone`, `open_url_on_phone`, `toggle_privacy_shield`) |
+| **Finder WebDAV** | `47895` (HTTP/WebDAV) | `127.0.0.1` only | Basic-auth macOS Finder mount scoped to `/sdcard` (backed by ADB) |
+| **AudioBridge** | `47896` (TCP PCM) | USB / Wi-Fi / LAN | Duplex 48 kHz 16-bit PCM audio engine with drift correction & loopback guard |
+| **Remote Link (Optional)** | `wss://` (HTTP/2 TLS) | Cloudflare Tunnel | Encrypted outbound tunnel via `cloudflared` for 5G/remote access |
 
 ---
 
-## Security and Permissions
+## Search Keywords
 
-- **Scoped Storage & Path Safety**: WebDAV (`:47895`) is bound strictly to `127.0.0.1`, uses per-session Basic credentials, and prevents path traversal outside `/sdcard`.
-- **Authenticated Local APIs**: The Companion WebSocket (`:47892`), Binary Drop (`:47893`), AudioBridge (`:47896`), and local MCP endpoint (`:47894`) enforce per-session pairing/Bearer tokens, origin checks, and sanitized URL handoffs.
-- **macOS Permissions**: Accessibility (remote input & DeX sidebar positioning), Screen & System Audio Recording (Mac-to-Phone audio & snapshots), Local Network, and Notifications.
-- **Android Permissions**: Notification Listener access (optional, for mirroring & quick replies) and Foreground Service (`connectedDevice | mediaPlayback`).
-- **Release Signing**: Configure `DEXBRIDGE_STORE_PASSWORD`, `DEXBRIDGE_KEY_PASSWORD`, `DEXBRIDGE_STORE_FILE`, and `DEXBRIDGE_KEY_ALIAS` via environment variables or `~/.gradle/gradle.properties`.
-
----
-
-## Keywords
-
-Samsung DeX macOS, Samsung DeX for Mac, One UI 8 DeX Mac, scrcpy flex-display macOS, Android Continuity macOS, wireless file transfer Mac to Android without ADB, Finder WebDAV Android, Mac audio to Android Wi-Fi, SwiftUI Kotlin Multiplatform.
+Samsung DeX for Mac, Samsung DeX macOS, One UI 8 DeX Mac, DeX for PC alternative macOS, AirDrop for Android and Mac, wireless file transfer Mac to Android, transfer photos from Samsung Galaxy to Mac without cable, Android continuity for macOS, Mac audio to Android Wi-Fi, use Android phone as Mac trackpad, Android phone as Mac microphone, mirror Android notifications on Mac, auto copy 2FA OTP from Android to Mac, Finder WebDAV Android, scrcpy flex-display macOS, SwiftUI Kotlin Multiplatform.

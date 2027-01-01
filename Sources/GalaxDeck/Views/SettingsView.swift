@@ -2,11 +2,32 @@ import SwiftUI
 
 struct SettingsView: View {
     @Bindable var viewModel: BridgeViewModel
+    var isWide: Bool = false
+    @State private var showPermanentTunnel = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            DexCard {
-                VStack(alignment: .leading, spacing: 8) {
+        if isWide {
+            HStack(alignment: .top, spacing: 10) {
+                qrPairingCard
+                    .frame(maxWidth: .infinity)
+                VStack(alignment: .leading, spacing: 10) {
+                    automationCard
+                    networkAndBinariesCard
+                }
+                .frame(maxWidth: .infinity)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                qrPairingCard
+                automationCard
+                networkAndBinariesCard
+            }
+        }
+    }
+
+    private var qrPairingCard: some View {
+        DexCard(isHighlighted: viewModel.companionDeviceName == nil) {
+                VStack(alignment: .leading, spacing: 9) {
                     HStack {
                         DexSectionHeader(title: "Android QR Pairing", icon: "qrcode")
                         if let name = viewModel.companionDeviceName {
@@ -24,50 +45,112 @@ struct SettingsView: View {
 
                     if let qr = viewModel.pairingQRImage {
                         HStack(spacing: 12) {
-                            Image(nsImage: qr)
-                                .interpolation(.none)
-                                .resizable()
-                                .frame(width: 104, height: 104)
-                                .padding(5)
-                                .background(.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            Button {
+                                viewModel.openLargePairingQR()
+                            } label: {
+                                ZStack(alignment: .bottomTrailing) {
+                                    Image(nsImage: qr)
+                                        .interpolation(.none)
+                                        .resizable()
+                                        .frame(width: 124, height: 124)
+                                        .padding(6)
+                                        .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(5)
+                                        .background(DexTheme.sapphire, in: Circle())
+                                        .offset(x: -5, y: -5)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .help("Click to enlarge QR code")
 
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(viewModel.companionDeviceName != nil ? "Paired" : "Scan to Pair")
-                                    .font(.caption.weight(.semibold))
+                                Text(viewModel.companionDeviceName != nil ? "Paired & Persistent" : "Scan to Pair")
+                                    .font(.caption.weight(.bold))
                                     .foregroundStyle(.white)
-                                if let wss = viewModel.remoteTunnelURL {
-                                    Text("Online WSS included in QR")
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(DexTheme.cyan)
-                                    Button("Copy WSS") { viewModel.copyRemoteTunnelURL() }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
-                                        .help(wss)
-                                }
-                                HStack(spacing: 6) {
-                                    Button("Refresh") { viewModel.refreshPairingQR() }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
+                                Text("Remembers last scan & auto-reconnects when available.")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.white.opacity(0.6))
+                                    .fixedSize(horizontal: false, vertical: true)
 
+                                Button {
+                                    viewModel.openLargePairingQR()
+                                } label: {
+                                    Label("Enlarge QR Code", systemImage: "arrow.up.left.and.arrow.down.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(DexTheme.sapphire)
+                                .controlSize(.small)
+
+                                HStack(spacing: 5) {
                                     Button("Copy URI") { viewModel.copyPairingURIToClipboard() }
                                         .buttonStyle(.bordered)
                                         .controlSize(.mini)
-
-                                    Button("New Token") { viewModel.regeneratePairingQR() }
+                                    Button("Refresh") { viewModel.refreshPairingQR() }
                                         .buttonStyle(.bordered)
                                         .controlSize(.mini)
+                                    Button("New") { viewModel.regeneratePairingQR() }
+                                        .buttonStyle(.bordered)
+                                        .tint(DexTheme.amber)
+                                        .controlSize(.mini)
+                                        .help("Rotate token (requires re-scanning on phone)")
                                 }
                             }
                         }
+
+                        if let wss = viewModel.remoteTunnelURL {
+                            HStack(spacing: 6) {
+                                Image(systemName: "globe")
+                                    .font(.caption2)
+                                    .foregroundStyle(DexTheme.cyan)
+                                Text("Cloudflare WSS included in QR")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(DexTheme.cyan)
+                                Spacer()
+                                Button("Copy WSS") { viewModel.copyRemoteTunnelURL() }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .help(wss)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(DexTheme.cyan.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                        }
                     } else {
-                        Text("Enable Wi-Fi or Remote Link for QR")
+                        Text("Connect to Wi-Fi or enable Cloudflare Remote Link to generate QR.")
                             .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.5))
+                            .foregroundStyle(.white.opacity(0.55))
                     }
+
+                    DisclosureGroup("Permanent Cloudflare Tunnel (Optional)", isExpanded: $showPermanentTunnel) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Leave blank for zero-setup quick tunnel (auto-restarts & updates phone). Add a named tunnel token for a permanent URL that never changes.")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.white.opacity(0.55))
+                            TextField("Hostname (e.g. wss://dex.yourdomain.com)", text: $viewModel.config.cloudflareNamedURL)
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                                .font(.caption2)
+                            SecureField("Cloudflare Tunnel Token", text: $viewModel.config.cloudflareToken)
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                                .font(.caption2)
+                        }
+                        .padding(.top, 4)
+                    }
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.75))
                 }
             }
+        }
 
-            DexCard {
+    private var automationCard: some View {
+        DexCard {
                 VStack(alignment: .leading, spacing: 8) {
                     DexSectionHeader(title: "Automation", icon: "gearshape.2")
 
@@ -128,8 +211,10 @@ struct SettingsView: View {
                     .padding(.top, 2)
                 }
             }
+        }
 
-            DexCard {
+    private var networkAndBinariesCard: some View {
+        DexCard {
                 VStack(alignment: .leading, spacing: 8) {
                     DexSectionHeader(title: "Network & Binaries", icon: "network")
 
@@ -137,10 +222,17 @@ struct SettingsView: View {
                         TextField("Hotspot IP (auto: \(viewModel.detectedGatewayIP ?? "192.168.43.1"))", text: $viewModel.config.manualIP)
                             .textFieldStyle(.roundedBorder)
                             .controlSize(.small)
-                        TextField("Port", value: $viewModel.config.port, format: .number.grouping(.never))
-                            .textFieldStyle(.roundedBorder)
-                            .controlSize(.small)
-                            .frame(width: 60)
+                        TextField(
+                            "Port",
+                            value: Binding(
+                                get: { viewModel.config.port },
+                                set: { viewModel.config.port = ConnectionRoutePlanner.clampPort($0) }
+                            ),
+                            format: .number.grouping(.never)
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .frame(width: 64)
                     }
 
                     TextField("Tailscale / Mesh IP (optional: 100.x.x.x)", text: $viewModel.config.tailscaleIP)
@@ -219,7 +311,6 @@ struct SettingsView: View {
                 }
             }
         }
-    }
 
     private func binaryStatusRow(name: String, resolved: String?, customPath: Binding<String>) -> some View {
         HStack(spacing: 6) {

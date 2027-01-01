@@ -41,13 +41,14 @@ enum FinderQuickActionService {
         </plist>
         """
 
-        let escapedAdb = adbPath
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        let shellEscapedAdb = adbPath
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "$", with: "\\$")
+            .replacingOccurrences(of: "`", with: "\\`")
 
         let script = """
-        ADB="\(escapedAdb)"
+        ADB="\(shellEscapedAdb)"
         if [ ! -x "$ADB" ]; then
             ADB="/usr/local/bin/adb"
         fi

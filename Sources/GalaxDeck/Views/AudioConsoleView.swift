@@ -4,6 +4,7 @@ import SwiftUI
 
 struct AudioConsoleView: View {
     @Bindable var viewModel: BridgeViewModel
+    var isWide: Bool = false
 
     private var hasBlackHole: Bool {
         viewModel.audioInputDevices.contains(where: \.isBlackHole)
@@ -22,12 +23,29 @@ struct AudioConsoleView: View {
             if let err = viewModel.audioProblem {
                 warningCard(title: "Audio Notice", body: err, color: DexTheme.coral)
             }
-            directionAndMetersCard
-            captureSourceCard
-            if viewModel.config.audioSourceKind == .blackhole {
-                monitorCard
+            if isWide {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(spacing: 10) {
+                        directionAndMetersCard
+                        upstreamOutputCard
+                    }
+                    .frame(maxWidth: .infinity)
+                    VStack(spacing: 10) {
+                        captureSourceCard
+                        if viewModel.config.audioSourceKind == .blackhole {
+                            monitorCard
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                directionAndMetersCard
+                captureSourceCard
+                if viewModel.config.audioSourceKind == .blackhole {
+                    monitorCard
+                }
+                upstreamOutputCard
             }
-            upstreamOutputCard
             permissionsCard
         }
         .onAppear {

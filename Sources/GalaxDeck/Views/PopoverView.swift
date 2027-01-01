@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -22,8 +23,30 @@ private enum PopoverTab: String, CaseIterable, Identifiable {
 struct PopoverView: View {
     @Environment(\.openWindow) private var openWindow
     @Bindable var viewModel: BridgeViewModel
+    var isCompactDrawer: Bool = false
     @State private var selectedTab: PopoverTab = .cockpit
     @State private var isDropTargeted = false
+    @State private var measuredContentHeight: CGFloat = 340
+
+    private var targetWidth: CGFloat {
+        if isCompactDrawer { return 416 }
+        let screenW = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame.width ?? 1280
+        return min(680, max(540, (screenW * 0.46).rounded()))
+    }
+
+    private var maxBodyHeight: CGFloat {
+        let screenH = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame.height ?? 800
+        // Reserve space for menu bar, header, hero card, tab bar, bottom status bar, and outer padding.
+        return min(580, max(280, screenH - 310))
+    }
+
+    private var resolvedBodyHeight: CGFloat {
+        min(max(measuredContentHeight, 240), maxBodyHeight)
+    }
+
+    private var isWide: Bool {
+        !isCompactDrawer && targetWidth >= 520
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -32,47 +55,71 @@ struct PopoverView: View {
 
             if let feedback = viewModel.actionFeedback {
                 HStack(spacing: 6) {
-                    Circle().fill(DexTheme.cyan).frame(width: 5, height: 5)
+                    Circle().fill(DexTheme.cyan).frame(width: 6, height: 6)
                     Text(feedback)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .foregroundStyle(.white.opacity(0.92))
                     Spacer()
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 6)
-                .background(DexTheme.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(DexTheme.cyan.opacity(0.35), lineWidth: 1))
+                .background(DexTheme.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(DexTheme.cyan.opacity(0.35), lineWidth: 1))
                 .transition(.opacity)
             }
 
             tabBar
 
-            Group {
-                switch selectedTab {
-                case .cockpit:
-                    cockpitTab
-                case .display:
-                    displayTab
-                case .audio:
-                    AudioConsoleView(viewModel: viewModel)
-                case .system:
-                    systemTab
+            if isCompactDrawer {
+                tabContent
+            } else {
+                ScrollView(.vertical, showsIndicators: measuredContentHeight > maxBodyHeight) {
+                    tabContent
+                        .padding(.bottom, 2)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.preference(key: TabContentHeightKey.self, value: geo.size.height)
+                            }
+                        )
+                }
+                .frame(height: resolvedBodyHeight)
+                .onPreferenceChange(TabContentHeightKey.self) { height in
+                    if height > 20 && abs(height - measuredContentHeight) > 1 {
+                        measuredContentHeight = height
+                    }
                 }
             }
 
             bottomStatusBar
         }
         .padding(14)
-        .frame(width: 404)
+        .frame(width: targetWidth)
         .background(DexTheme.canvas)
         .preferredColorScheme(.dark)
         .animation(.snappy(duration: 0.18), value: selectedTab)
         .animation(.snappy(duration: 0.18), value: viewModel.actionFeedback)
+        .animation(.snappy(duration: 0.18), value: resolvedBodyHeight)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleFileDrop(providers)
         }
         .task {
             await viewModel.refreshEnvironment()
+        }
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
+        VStack(spacing: 10) {
+            switch selectedTab {
+            case .cockpit:
+                cockpitTab
+            case .display:
+                displayTab
+            case .audio:
+                AudioConsoleView(viewModel: viewModel, isWide: isWide)
+            case .system:
+                systemTab
+            }
         }
     }
 
@@ -93,10 +140,12 @@ struct PopoverView: View {
                 Text("GalaxDeck")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
-                Text("SAMSUNG GALAXY · CONTINUITY CONSOLE")
+                Text(isWide ? "SAMSUNG GALAXY · CONTINUITY CONSOLE" : "GALAXY CONTINUITY")
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .foregroundStyle(DexTheme.cyan.opacity(0.85))
+                    .lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
 
             Spacer()
 
@@ -106,6 +155,18 @@ struct PopoverView: View {
 
             if let telemetry = viewModel.telemetry {
                 batteryBadge(telemetry)
+            }
+
+            if viewModel.companionDeviceName == nil {
+                Button {
+                    viewModel.openLargePairingQR()
+                } label: {
+                    Image(systemName: "qrcode")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DexTheme.cyan)
+                }
+                .buttonStyle(.borderless)
+                .help("Open Large Pairing QR Code")
             }
 
             Button {
@@ -144,70 +205,118 @@ struct PopoverView: View {
     private var statusCard: some View {
         DexCard(isHighlighted: isDropTargeted) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    statusDot
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(viewModel.statusTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        HStack(spacing: 5) {
-                            if viewModel.status.isBusy, let device = viewModel.connectedDevices.first(where: { $0.isReady }) {
-                                DexMetricPill(
-                                    icon: device.isWireless ? "wifi" : "cable.connector",
-                                    value: device.isWireless ? "DeX · Wi-Fi" : "DeX · USB",
-                                    color: DexTheme.emerald
-                                )
-                            } else if let transport = viewModel.companionTransport, viewModel.companionDeviceName != nil {
-                                DexMetricPill(
-                                    icon: transport == .tunnel ? "globe" : "wifi",
-                                    value: transport == .tunnel ? "Cloudflare" : "Wi-Fi Linked",
-                                    color: transport == .tunnel ? DexTheme.cyan : DexTheme.emerald
-                                )
-                            } else {
-                                DexMetricPill(icon: "wifi", value: viewModel.effectiveTargetIP)
-                            }
-                            if let device = viewModel.connectedDevices.first(where: { $0.isReady }) {
-                                DexMetricPill(icon: "iphone", value: device.model ?? device.serial, color: DexTheme.emerald)
-                            }
-                            if let dataText = viewModel.sessionDataText {
-                                DexMetricPill(icon: "arrow.up.arrow.down", value: dataText, color: .white.opacity(0.75))
+                if isWide {
+                    HStack(alignment: .center, spacing: 12) {
+                        HStack(spacing: 9) {
+                            statusDot
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(viewModel.statusTitle)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                statusMetricPills
                             }
                         }
+                        Spacer(minLength: 8)
+                        heroActionButtons
+                            .frame(width: 240)
                     }
-                    Spacer()
-                }
-
-                if viewModel.status.isBusy {
-                    Button {
-                        viewModel.stopSession()
-                    } label: {
-                        Label(stopButtonTitle, systemImage: "stop.fill")
-                    }
-                    .buttonStyle(DexPrimaryButtonStyle(gradient: DexTheme.dangerGradient))
                 } else {
                     HStack(spacing: 8) {
-                        Button {
-                            viewModel.connectAndLaunch()
-                        } label: {
-                            Label("Launch DeX", systemImage: "play.fill")
-                        }
-                        .buttonStyle(DexPrimaryButtonStyle())
-
-                        Button {
-                            viewModel.launchDeskMode()
-                        } label: {
-                            Label("Desk Mode", systemImage: "rectangle.on.rectangle.angled")
-                                .font(.system(size: 12, weight: .semibold))
+                        statusDot
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(viewModel.statusTitle)
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .background(DexTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(DexTheme.border, lineWidth: 1))
+                                .lineLimit(1)
+                            statusMetricPills
                         }
-                        .buttonStyle(.plain)
-                        .help("DeX fullscreen on external monitor + Mini Sidecar")
+                        Spacer()
                     }
+                    heroActionButtons
+                }
+
+                // Smart route finder & diagnostics strip
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.18)) {
+                            viewModel.showRouteDiagnostics.toggle()
+                        }
+                        if viewModel.showRouteDiagnostics {
+                            Task { await viewModel.discoverBestConnectionRoutes(connectToBest: false) }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "point.3.connected.trianglepath.dotted")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(viewModel.showRouteDiagnostics ? "Hide Routes" : "Routes")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(viewModel.showRouteDiagnostics ? DexTheme.cyan : .white.opacity(0.75))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            viewModel.showRouteDiagnostics ? DexTheme.cyan.opacity(0.16) : DexTheme.surfaceElevated,
+                            in: Capsule()
+                        )
+                        .overlay(Capsule().stroke(viewModel.showRouteDiagnostics ? DexTheme.cyan.opacity(0.5) : DexTheme.borderSubtle, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        viewModel.showRouteDiagnostics = true
+                        Task { await viewModel.discoverBestConnectionRoutes(connectToBest: true) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if viewModel.isProbingRoutes {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                            }
+                            Text(viewModel.isProbingRoutes ? "Scanning…" : "Find Best")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(DexTheme.emerald)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(DexTheme.emerald.opacity(0.12), in: Capsule())
+                        .overlay(Capsule().stroke(DexTheme.emerald.opacity(0.35), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.isProbingRoutes)
+
+                    if viewModel.companionDeviceName != nil, let peer = viewModel.companionPeerIP, isWide {
+                        DexMetricPill(icon: "dot.radiowaves.left.and.right", value: peer, color: DexTheme.cyan.opacity(0.85))
+                    }
+
+                    Spacer()
+
+                    if !viewModel.transferTracker.activeItems.isEmpty {
+                        DexMetricPill(
+                            icon: "arrow.up.arrow.down",
+                            value: "\(viewModel.transferTracker.activeItems.count) transferring",
+                            color: DexTheme.cyan
+                        )
+                    }
+
+                    Button {
+                        viewModel.openLargePairingQR()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "qrcode.viewfinder")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("Big QR")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(DexTheme.cyan)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(DexTheme.surfaceElevated, in: Capsule())
+                        .overlay(Capsule().stroke(DexTheme.borderSubtle, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open enlarged QR pairing window")
                 }
 
                 if viewModel.connectedDevices.contains(where: { $0.isReady && !$0.isWireless }) && !viewModel.status.isBusy {
@@ -233,6 +342,68 @@ struct PopoverView: View {
                         .controlSize(.small)
                     }
                 }
+            }
+        }
+    }
+
+    private var statusMetricPills: some View {
+        HStack(spacing: 5) {
+            if viewModel.status.isBusy, let device = viewModel.connectedDevices.first(where: { $0.isReady }) {
+                DexMetricPill(
+                    icon: device.isWireless ? "wifi" : "cable.connector",
+                    value: device.isWireless ? "DeX · Wi-Fi" : "DeX · USB",
+                    color: DexTheme.emerald
+                )
+            } else if let transport = viewModel.companionTransport, viewModel.companionDeviceName != nil {
+                DexMetricPill(
+                    icon: transport == .tunnel ? "globe" : "wifi",
+                    value: transport == .tunnel ? "Cloudflare" : "Wi-Fi Linked",
+                    color: transport == .tunnel ? DexTheme.cyan : DexTheme.emerald
+                )
+            } else {
+                DexMetricPill(icon: "wifi", value: viewModel.effectiveTargetIP)
+            }
+            if let device = viewModel.connectedDevices.first(where: { $0.isReady }) {
+                DexMetricPill(icon: "iphone", value: device.model ?? device.serial, color: DexTheme.emerald)
+            }
+            if let dataText = viewModel.sessionDataText {
+                DexMetricPill(icon: "arrow.up.arrow.down", value: dataText, color: .white.opacity(0.78))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var heroActionButtons: some View {
+        if viewModel.status.isBusy {
+            Button {
+                viewModel.stopSession()
+            } label: {
+                Label(stopButtonTitle, systemImage: "stop.fill")
+            }
+            .buttonStyle(DexPrimaryButtonStyle(gradient: DexTheme.dangerGradient))
+        } else {
+            HStack(spacing: 8) {
+                Button {
+                    viewModel.connectAndLaunch()
+                } label: {
+                    Label("Launch DeX", systemImage: "play.fill")
+                }
+                .buttonStyle(DexPrimaryButtonStyle())
+
+                Button {
+                    viewModel.launchDeskMode()
+                } label: {
+                    Label("Desk", systemImage: "rectangle.on.rectangle.angled")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(DexTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(DexTheme.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .help("DeX fullscreen on external monitor + Mini Sidecar")
             }
         }
     }
@@ -272,136 +443,157 @@ struct PopoverView: View {
     private var cockpitTab: some View {
         VStack(spacing: 10) {
             if viewModel.isAccessibilityMissingForZoom {
-                DexCard {
-                    HStack(spacing: 8) {
-                        Image(systemName: "hand.raised.fill")
-                            .foregroundStyle(DexTheme.amber)
-                            .font(.caption)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Ctrl+Scroll Zoom needs Accessibility")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
-                            Text("Toggle GalaxDeck OFF/ON after rebuilds.")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.white.opacity(0.6))
-                        }
-                        Spacer()
-                        Button("Grant") {
-                            viewModel.openAccessibilitySettings()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        Button("Retry") {
-                            viewModel.retryScrollZoomPermission()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                accessibilityBanner
+            }
+
+            // Dynamic top row: Transfers & Connection Routes sit side-by-side on wide screens!
+            let hasTransfers = !viewModel.transferTracker.items.isEmpty
+            let hasRoutes = viewModel.showRouteDiagnostics
+            if hasTransfers || hasRoutes {
+                if isWide && hasTransfers && hasRoutes {
+                    HStack(alignment: .top, spacing: 10) {
+                        transfersCard.frame(maxWidth: .infinity)
+                        routeDiagnosticsCard.frame(maxWidth: .infinity)
                     }
+                } else {
+                    if hasTransfers { transfersCard }
+                    if hasRoutes { routeDiagnosticsCard }
                 }
             }
 
-            DexCard {
-                VStack(spacing: 8) {
-                    DexSectionHeader(title: "Quick Actions", icon: "bolt.fill")
-
-                    HStack(spacing: 8) {
-                        DexTileButton(title: "Files", icon: "folder.fill", isDisabled: viewModel.activeSerial == nil) {
-                            NSApp.activate(ignoringOtherApps: true)
-                            openWindow(id: "phone-files")
-                        }
-                        DexTileButton(title: "Send / APK", icon: "square.and.arrow.up", isDisabled: viewModel.activeSerial == nil && viewModel.companionDeviceName == nil) {
-                            viewModel.pickAndSendFiles()
-                        }
-                        DexTileButton(title: "Snap DeX", icon: "camera.viewfinder", isDisabled: viewModel.activeSerial == nil && !viewModel.status.isBusy) {
-                            Task { await viewModel.captureInstantScreenshot() }
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        DexTileButton(title: "Open URL", icon: "link", isDisabled: viewModel.activeSerial == nil) {
-                            Task { await viewModel.openClipboardURLOnPhone() }
-                        }
-
-                        DexTileButton(title: "Finder", icon: "externaldrive.fill", isDisabled: viewModel.activeSerial == nil) {
-                            viewModel.mountInFinder()
-                        }
-
-                        DexTileButton(title: "Tab", icon: "safari", isDisabled: viewModel.activeSerial == nil && viewModel.companionDeviceName == nil) {
-                            viewModel.handoffBrowserTabToPhone()
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        DexTileButton(title: "Webcam", icon: "video.fill", isDisabled: viewModel.activeSerial == nil) {
-                            viewModel.launchStudioWebcam()
-                        }
-
-                        Menu {
-                            ForEach(viewModel.config.pinnedApps) { app in
-                                Button("Pop Out \(app.name)") {
-                                    viewModel.launchPinnedApp(app)
-                                }
-                            }
-                            Divider()
-                            Button("Mini Sidecar Window") {
-                                viewModel.launchMiniSidecar()
-                            }
-                        } label: {
-                            VStack(spacing: 5) {
-                                Image(systemName: "macwindow.badge.plus")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.9))
-                                Text("Pop Out")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.85))
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 54)
-                            .background(DexTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(DexTheme.borderSubtle, lineWidth: 1))
-                        }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .disabled(viewModel.activeSerial == nil)
-                        .opacity(viewModel.activeSerial == nil ? 0.45 : 1)
+            // Main Bento Row: Quick Actions (3x3 uniform grid) + Audio & Mic side-by-side
+            if isWide {
+                HStack(alignment: .top, spacing: 10) {
+                    quickActionsCard
                         .frame(maxWidth: .infinity)
-
-                        Menu {
-                            Button("Push Mac Clipboard → Phone") {
-                                viewModel.pushClipboardToPhone()
-                            }
-                            Divider()
-                            if viewModel.clipboardHistory.isEmpty {
-                                Text("No clipboard history yet")
-                            } else {
-                                ForEach(viewModel.clipboardHistory, id: \.self) { snippet in
-                                    Button(String(snippet.prefix(48))) {
-                                        viewModel.copyClipboardHistoryItem(snippet)
-                                    }
-                                }
-                            }
-                        } label: {
-                            VStack(spacing: 5) {
-                                Image(systemName: "doc.on.clipboard.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.9))
-                                Text("Clips")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.85))
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 54)
-                            .background(DexTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(DexTheme.borderSubtle, lineWidth: 1))
+                    VStack(spacing: 10) {
+                        audioAndMicCard
+                        if viewModel.activeSerial != nil {
+                            mediaControlStrip
                         }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .frame(maxWidth: .infinity)
                     }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                quickActionsCard
+                audioAndMicCard
+                if viewModel.activeSerial != nil {
+                    mediaControlStrip
                 }
             }
 
-            DexCard {
-                VStack(spacing: 9) {
-                    DexSectionHeader(title: "Audio & Mic", icon: "waveform")
+            let hasOpenApps = !viewModel.openAppNames.isEmpty
+            let hasReceived = !viewModel.receivedFromPhone.isEmpty
+            if hasOpenApps || hasReceived {
+                if isWide && hasOpenApps && hasReceived {
+                    HStack(alignment: .top, spacing: 10) {
+                        openAppWindowsCard.frame(maxWidth: .infinity)
+                        receivedFromPhoneCard.frame(maxWidth: .infinity)
+                    }
+                } else {
+                    if hasOpenApps { openAppWindowsCard }
+                    if hasReceived { receivedFromPhoneCard }
+                }
+            }
+        }
+    }
+
+    private var accessibilityBanner: some View {
+        DexCard {
+            HStack(spacing: 8) {
+                Image(systemName: "hand.raised.fill")
+                    .foregroundStyle(DexTheme.amber)
+                    .font(.caption)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Ctrl+Scroll Zoom needs Accessibility")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text("Toggle GalaxDeck OFF/ON after rebuilds.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                Spacer()
+                Button("Grant") { viewModel.openAccessibilitySettings() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                Button("Retry") { viewModel.retryScrollZoomPermission() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+        }
+    }
+
+    private var quickActionsCard: some View {
+        DexCard {
+            VStack(spacing: 8) {
+                DexSectionHeader(title: "Quick Actions", icon: "bolt.fill")
+
+                HStack(spacing: 8) {
+                    DexTileButton(title: "Files", icon: "folder.fill", isDisabled: viewModel.activeSerial == nil) {
+                        NSApp.activate(ignoringOtherApps: true)
+                        openWindow(id: "phone-files")
+                    }
+                    DexTileButton(title: "Send / APK", icon: "square.and.arrow.up", isDisabled: viewModel.activeSerial == nil && viewModel.companionDeviceName == nil) {
+                        viewModel.pickAndSendFiles()
+                    }
+                    DexTileButton(title: "Snap DeX", icon: "camera.viewfinder", isDisabled: viewModel.activeSerial == nil && !viewModel.status.isBusy) {
+                        Task { await viewModel.captureInstantScreenshot() }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    DexTileButton(title: "Open URL", icon: "link", isDisabled: viewModel.activeSerial == nil) {
+                        Task { await viewModel.openClipboardURLOnPhone() }
+                    }
+                    DexTileButton(title: "Finder", icon: "externaldrive.fill", isDisabled: viewModel.activeSerial == nil) {
+                        viewModel.mountInFinder()
+                    }
+                    DexTileButton(title: "Tab", icon: "safari", isDisabled: viewModel.activeSerial == nil && viewModel.companionDeviceName == nil) {
+                        viewModel.handoffBrowserTabToPhone()
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    DexTileButton(title: "Webcam", icon: "video.fill", isDisabled: viewModel.activeSerial == nil) {
+                        viewModel.launchStudioWebcam()
+                    }
+
+                    DexMenuTile(title: "Pop Out", icon: "macwindow.badge.plus", isDisabled: viewModel.activeSerial == nil) {
+                        ForEach(viewModel.config.pinnedApps) { app in
+                            Button("Pop Out \(app.name)") {
+                                viewModel.launchPinnedApp(app)
+                            }
+                        }
+                        Divider()
+                        Button("Mini Sidecar Window") {
+                            viewModel.launchMiniSidecar()
+                        }
+                    }
+
+                    DexMenuTile(title: "Clips", icon: "doc.on.clipboard.fill") {
+                        Button("Push Mac Clipboard → Phone") {
+                            viewModel.pushClipboardToPhone()
+                        }
+                        Divider()
+                        if viewModel.clipboardHistory.isEmpty {
+                            Text("No clipboard history yet")
+                        } else {
+                            ForEach(viewModel.clipboardHistory, id: \.self) { snippet in
+                                Button(String(snippet.prefix(48))) {
+                                    viewModel.copyClipboardHistoryItem(snippet)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var audioAndMicCard: some View {
+        DexCard {
+            VStack(spacing: 9) {
+                DexSectionHeader(title: "Audio & Mic", icon: "waveform")
 
                     HStack(spacing: 6) {
                         ForEach(AudioRoute.allCases) { route in
@@ -447,6 +639,8 @@ struct PopoverView: View {
                                 Text(viewModel.isPhoneMicActive ? "Live Mic" : "Phone Mic")
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(.white.opacity(0.85))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.82)
                                 Spacer()
                                 Circle()
                                     .fill(viewModel.isPhoneMicActive ? DexTheme.emerald : Color.white.opacity(0.18))
@@ -476,6 +670,8 @@ struct PopoverView: View {
                                 Text(viewModel.isRecordingVoiceMemo ? "Recording..." : "Voice Memo")
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(.white.opacity(0.85))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.82)
                                 Spacer()
                                 Circle()
                                     .fill(viewModel.isRecordingVoiceMemo ? DexTheme.coral : Color.white.opacity(0.18))
@@ -553,20 +749,7 @@ struct PopoverView: View {
                     }
                 }
             }
-
-            if viewModel.activeSerial != nil {
-                mediaControlStrip
-            }
-
-            if !viewModel.openAppNames.isEmpty {
-                openAppWindowsCard
-            }
-
-            if !viewModel.receivedFromPhone.isEmpty {
-                receivedFromPhoneCard
-            }
         }
-    }
 
     private var mediaControlStrip: some View {
         DexCard {
@@ -684,12 +867,31 @@ struct PopoverView: View {
 
     // MARK: - Tab 2: Display
 
+    @ViewBuilder
     private var displayTab: some View {
-        VStack(spacing: 10) {
-            DexCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        DexSectionHeader(title: "Display & Stream", icon: "display")
+        if isWide {
+            HStack(alignment: .top, spacing: 10) {
+                displayStreamCard.frame(maxWidth: .infinity)
+                VStack(spacing: 10) {
+                    inputBehaviorCard
+                    androidDesktopCard
+                }
+                .frame(maxWidth: .infinity)
+            }
+        } else {
+            VStack(spacing: 10) {
+                displayStreamCard
+                inputBehaviorCard
+                androidDesktopCard
+            }
+        }
+    }
+
+    private var displayStreamCard: some View {
+        DexCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    DexSectionHeader(title: "Display & Stream", icon: "display")
                         Spacer()
                         Button("One UI 8 Optimal") {
                             viewModel.applyOneUI8OptimalPreset()
@@ -856,10 +1058,12 @@ struct PopoverView: View {
                     }
                 }
             }
+        }
 
-            DexCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    DexSectionHeader(title: "Input & Behavior", icon: "slider.horizontal.3")
+    private var inputBehaviorCard: some View {
+        DexCard {
+            VStack(alignment: .leading, spacing: 8) {
+                DexSectionHeader(title: "Input & Behavior", icon: "slider.horizontal.3")
 
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
                         DexToggleChip(
@@ -945,10 +1149,12 @@ struct PopoverView: View {
                     .padding(.top, 2)
                 }
             }
+        }
 
-            DexCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    DexSectionHeader(title: "Android 16 Desktop", icon: "macwindow.on.rectangle")
+    private var androidDesktopCard: some View {
+        DexCard {
+            VStack(alignment: .leading, spacing: 10) {
+                DexSectionHeader(title: "Android 16 Desktop", icon: "macwindow.on.rectangle")
 
                     HStack(spacing: 8) {
                         DexTileButton(
@@ -1038,13 +1244,12 @@ struct PopoverView: View {
                 }
             }
         }
-    }
 
     // MARK: - Tab 3: System & QR
 
     private var systemTab: some View {
         VStack(spacing: 10) {
-            SettingsView(viewModel: viewModel)
+            SettingsView(viewModel: viewModel, isWide: isWide)
 
             HStack {
                 Button {
@@ -1168,20 +1373,33 @@ struct PopoverView: View {
 
             Divider().frame(height: 10).overlay(DexTheme.border)
 
-            // Cloudflare indicator — quietly reads "CF Standby" while direct Wi-Fi/DeX owns the link
+            // Cloudflare indicator — shows live tunnel health including auto-restart state
             Button {
                 viewModel.toggleRemoteTunnel()
             } label: {
                 let hasDirectLink = (viewModel.activeSerial != nil && viewModel.status.isBusy) || (viewModel.companionDeviceName != nil && viewModel.companionTransport == .wifi)
                 let cfLabel: String = {
-                    if !viewModel.isRemoteTunnelActive { return "CF Off" }
-                    if viewModel.remoteTunnelURL == nil { return "CF..." }
-                    return hasDirectLink ? "CF Standby" : "CF Live"
+                    switch viewModel.tunnelStatus {
+                    case .stopped:
+                        return viewModel.isRemoteTunnelActive ? "CF..." : "CF Off"
+                    case .starting:
+                        return "CF Starting"
+                    case .reconnecting(let attempt, _, _):
+                        return "CF Retry #\(attempt)"
+                    case .live(_, let isNamed):
+                        if hasDirectLink { return isNamed ? "CF Pro" : "CF Standby" }
+                        return isNamed ? "CF Pro Live" : "CF Live"
+                    }
                 }()
                 let cfColor: Color = {
-                    if !viewModel.isRemoteTunnelActive { return .white.opacity(0.45) }
-                    if viewModel.remoteTunnelURL == nil { return DexTheme.amber }
-                    return hasDirectLink ? .white.opacity(0.6) : DexTheme.cyan
+                    switch viewModel.tunnelStatus {
+                    case .stopped:
+                        return .white.opacity(0.45)
+                    case .starting, .reconnecting:
+                        return DexTheme.amber
+                    case .live:
+                        return hasDirectLink ? .white.opacity(0.65) : DexTheme.cyan
+                    }
                 }()
                 HStack(spacing: 4) {
                     Image(systemName: "globe")
@@ -1193,7 +1411,7 @@ struct PopoverView: View {
                 }
             }
             .buttonStyle(.plain)
-            .help("Toggle Cloudflare Remote Link")
+            .help("Toggle Cloudflare Remote Link (auto-restarts on drop)")
 
             Divider().frame(height: 10).overlay(DexTheme.border)
 
@@ -1230,6 +1448,200 @@ struct PopoverView: View {
         }
     }
 
+    private var transfersCard: some View {
+        let active = viewModel.transferTracker.activeItems
+        let displayItems = Array(viewModel.transferTracker.items.prefix(3))
+        return DexCard(isHighlighted: !active.isEmpty) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    DexSectionHeader(
+                        title: active.isEmpty ? "Recent Transfers" : "Transfers (\(active.count) active)",
+                        icon: "arrow.up.arrow.down.circle.fill"
+                    )
+                    Spacer()
+                    if active.isEmpty {
+                        Button("Clear") {
+                            viewModel.transferTracker.clearFinished()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.6))
+                    }
+                }
+
+                ForEach(displayItems) { tx in
+                    let isUp = tx.direction == .upload
+                    let accent: Color = switch tx.state {
+                    case .completed: DexTheme.emerald
+                    case .failed: DexTheme.coral
+                    case .waitingWifi: DexTheme.amber
+                    case .cancelled: .white.opacity(0.45)
+                    case .active: isUp ? DexTheme.cyan : DexTheme.emerald
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Image(systemName: isUp ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(accent)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(tx.fileName)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text(transferSubtitle(tx))
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.58))
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if tx.state == .active, let p = tx.progress {
+                                Text("\(Int((p * 100).rounded()))%")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(accent)
+                            } else if tx.state == .completed, let url = tx.localURL, tx.direction == .download {
+                                Button {
+                                    viewModel.revealReceivedFile(url)
+                                } label: {
+                                    Image(systemName: "magnifyingglass")
+                                        .font(.caption2)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Reveal in Finder")
+                            }
+                            if tx.state == .active || tx.state == .waitingWifi {
+                                Button {
+                                    viewModel.cancelTransfer(id: tx.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.55))
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Cancel transfer")
+                            }
+                        }
+
+                        if tx.state == .active {
+                            if let p = tx.progress {
+                                ProgressView(value: p)
+                                    .progressViewStyle(.linear)
+                                    .tint(accent)
+                            } else {
+                                ProgressView()
+                                    .progressViewStyle(.linear)
+                                    .tint(accent)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(DexTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+        }
+    }
+
+    private func transferSubtitle(_ tx: MacFileTransferItem) -> String {
+        switch tx.state {
+        case .active:
+            var parts = [tx.formattedProgress]
+            if let spd = tx.formattedSpeed { parts.append(spd) }
+            if let eta = tx.etaText { parts.append(eta) }
+            return parts.joined(separator: " · ")
+        case .waitingWifi:
+            return tx.error ?? "Queued — waiting for phone Wi-Fi"
+        case .completed:
+            return "\(tx.direction == .upload ? "Sent" : "Saved") · \(tx.transport)"
+        case .failed:
+            return tx.error ?? "Failed"
+        case .cancelled:
+            return "Cancelled"
+        }
+    }
+
+    private var routeDiagnosticsCard: some View {
+        DexCard {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    DexSectionHeader(title: "Connection Routes", icon: "point.3.connected.trianglepath.dotted")
+                    Spacer()
+                    Button {
+                        Task { await viewModel.discoverBestConnectionRoutes(connectToBest: false) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption2)
+                            .foregroundStyle(DexTheme.cyan)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(viewModel.isProbingRoutes)
+                    .help("Re-probe all routes")
+                }
+
+                if viewModel.isProbingRoutes && viewModel.discoveredRoutes.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Scanning USB, Wi-Fi, Hotspot, mDNS & Tailscale…")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .padding(.vertical, 4)
+                } else if viewModel.discoveredRoutes.isEmpty {
+                    Text("No candidate routes yet. Click Find Best to scan.")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.5))
+                } else {
+                    ForEach(viewModel.discoveredRoutes.prefix(6)) { route in
+                        let badgeColor: Color = switch route.state {
+                        case .active: DexTheme.emerald
+                        case .ready: DexTheme.cyan
+                        case .refused, .unauthorized: DexTheme.amber
+                        case .unreachable, .probing: .white.opacity(0.4)
+                        }
+                        HStack(spacing: 8) {
+                            Image(systemName: route.kind.icon)
+                                .font(.caption)
+                                .foregroundStyle(badgeColor)
+                                .frame(width: 16)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(route.kind.rawValue)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                Text(route.endpoint)
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.55))
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if let rtt = route.rttMs {
+                                Text("\(rtt)ms")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(badgeColor)
+                            }
+                            if route.state == .ready {
+                                Button("Use") {
+                                    Task { await viewModel.connectToRoute(route) }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            } else {
+                                Text(route.state.label)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(badgeColor)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(badgeColor.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(DexTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+            }
+        }
+    }
+
     private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
         guard !providers.isEmpty else { return false }
         for provider in providers {
@@ -1244,5 +1656,12 @@ struct PopoverView: View {
             }
         }
         return true
+    }
+}
+
+private struct TabContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
